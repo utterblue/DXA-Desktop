@@ -1,16 +1,20 @@
-"""客户端对话框：登录/注册、首次配置、设置、历史、技能、提醒、场景、授权与声纹。"""
+"""客户端对话框：设置（模型 / 语音 / 界面）、历史、自定义技能、提醒与备忘、麦克风自检。
+
+单机版没有登录、账号、设备授权这些概念，所有参数都写在本机 settings.json 与
+client.json 里，不存在任何服务端交互。
+"""
 from __future__ import annotations
 
+import os
 import threading
-from datetime import datetime
 from tkinter import (
     BOTH, END, HORIZONTAL, LEFT, RIGHT, X, Y, BooleanVar, Button, Checkbutton,
-    Entry, Frame, Label, Listbox, Scrollbar, StringVar, Text, Toplevel, messagebox, ttk,
+    Entry, Frame, Label, Listbox, Scale, Scrollbar, StringVar, Toplevel,
+    filedialog, messagebox, ttk,
 )
 
 import audio
 import hotkeys
-import store
 from api import ApiError
 
 ACCENT = "#2563eb"
@@ -130,179 +134,6 @@ class HotkeyField:
 
 def _hotkey_field(parent, initial: str) -> HotkeyField:
     return HotkeyField(parent, initial)
-
-
-# --------------------------------------------------------------------------
-# 登录 / 注册
-# --------------------------------------------------------------------------
-
-def open_login(app) -> None:
-    win = _dialog(app, "登录 / 注册 DXA", 420, 480)
-    mode = StringVar(value="login")
-    _title(win, "登录 DXA", "支持账号密码、手机验证码，并可在多账号之间切换")
-
-    if app.cfg.get("accounts"):
-        box = Frame(win, bg="#f8fafc", highlightbackground=BORDER, highlightthickness=1)
-        box.pack(fill=X, padx=22, pady=(0, 8))
-        Label(box, text="已保存账号（点击直接切换）", bg="#f8fafc", fg=MUTED,
-              font=("Microsoft YaHei", 8)).pack(anchor="w", padx=10, pady=(6, 2))
-        for account in app.cfg["accounts"][:4]:
-            row = Frame(box, bg="#f8fafc")
-            row.pack(fill=X, padx=10, pady=1)
-            Label(row, text=account.get("username", ""), bg="#f8fafc", fg="#374151",
-                  font=("Microsoft YaHei", 9)).pack(side=LEFT)
-            Button(row, text="切换", relief="flat", bg="#eef2ff", fg=ACCENT,
-                   font=("Microsoft YaHei", 8), cursor="hand2",
-                   command=lambda name=account.get("username", ""): _switch(app, win, name)
-                   ).pack(side=RIGHT)
-
-    tabs = Frame(win, bg="#f3f4f6")
-    tabs.pack(fill=X, padx=22, pady=(4, 8))
-    tab_login = Button(tabs, text="账号登录", relief="flat", bg="#ffffff", fg=ACCENT,
-                       font=("Microsoft YaHei", 9, "bold"), cursor="hand2")
-    tab_register = Button(tabs, text="注册", relief="flat", bg="#f3f4f6", fg=MUTED,
-                          font=("Microsoft YaHei", 9), cursor="hand2")
-    tab_sms = Button(tabs, text="手机验证码", relief="flat", bg="#f3f4f6", fg=MUTED,
-                     font=("Microsoft YaHei", 9), cursor="hand2")
-    for tab in (tab_login, tab_register, tab_sms):
-        tab.pack(side=LEFT, fill=X, expand=True, ipady=5)
-
-    fields = Frame(win, bg=BG)
-    fields.pack(fill=X, pady=2)
-
-    def make_row(label: str, value: str = "", show: str = "") -> tuple[Frame, Entry]:
-        row = Frame(fields, bg=BG)
-        Label(row, text=label, bg=BG, fg="#374151", font=("Microsoft YaHei", 9),
-              width=9, anchor="w").pack(side=LEFT)
-        entry = Entry(row, show=show, font=("Microsoft YaHei", 10), relief="solid", bd=1, width=24)
-        entry.insert(0, value)
-        entry.pack(side=LEFT, fill=X, expand=True, ipady=4)
-        return row, entry
-
-    user_row, user_e = make_row("账号")
-    pwd_row, pwd_e = make_row("密码", show="*")
-    confirm_row, confirm_e = make_row("确认密码", show="*")
-    phone_row, phone_e = make_row("手机号")
-    code_row = Frame(fields, bg=BG)
-    Label(code_row, text="验证码", bg=BG, fg="#374151", font=("Microsoft YaHei", 9),
-          width=9, anchor="w").pack(side=LEFT)
-    code_e = Entry(code_row, font=("Microsoft YaHei", 10), relief="solid", bd=1, width=10)
-    code_e.pack(side=LEFT, ipady=4)
-    send_btn = Button(code_row, text="获取验证码", relief="flat", bg="#eef2ff", fg=ACCENT,
-                      font=("Microsoft YaHei", 8), cursor="hand2")
-    send_btn.pack(side=LEFT, padx=8, ipady=2)
-
-    server_row, server_e = make_row("服务端", app.cfg.get("server", store.DEFAULT_SERVER))
-    server_row.master = fields
-    server_row.pack(fill=X, padx=22, pady=6)
-
-    hint = Label(win, text="", bg=BG, fg=MUTED, font=("Microsoft YaHei", 8), wraplength=370,
-                 justify="left")
-    hint.pack(fill=X, padx=22, pady=(2, 0))
-
-    def apply_mode() -> None:
-        current = mode.get()
-        for row in (user_row, pwd_row, confirm_row, phone_row, code_row):
-            row.pack_forget()
-        if current == "sms":
-            phone_row.pack(fill=X, padx=22, pady=5)
-            code_row.pack(fill=X, padx=22, pady=5)
-        else:
-            user_row.pack(fill=X, padx=22, pady=5)
-            pwd_row.pack(fill=X, padx=22, pady=5)
-            if current == "register":
-                confirm_row.pack(fill=X, padx=22, pady=5)
-        tab_login.configure(bg="#ffffff" if current == "login" else "#f3f4f6",
-                            fg=ACCENT if current == "login" else MUTED)
-        tab_register.configure(bg="#ffffff" if current == "register" else "#f3f4f6",
-                               fg=ACCENT if current == "register" else MUTED)
-        tab_sms.configure(bg="#ffffff" if current == "sms" else "#f3f4f6",
-                          fg=ACCENT if current == "sms" else MUTED)
-        submit.configure(
-            text="登录" if current == "login" else ("注册并登录" if current == "register" else "验证码登录"))
-        hint.configure(text="开发模式下服务端会直接返回验证码。" if current == "sms" else "")
-
-    def switch_mode(value: str) -> None:
-        mode.set(value)
-        apply_mode()
-
-    tab_login.configure(command=lambda: switch_mode("login"))
-    tab_register.configure(command=lambda: switch_mode("register"))
-    tab_sms.configure(command=lambda: switch_mode("sms"))
-
-    submit = _button(win, "登录", lambda: None, primary=True, width=20)
-    submit.pack(pady=(14, 4), ipady=3)
-
-    def send_sms() -> None:
-        phone = phone_e.get().strip()
-        if not phone:
-            messagebox.showwarning("提示", "请先填写手机号", parent=win)
-            return
-        try:
-            result = app.api.sms_send(phone)
-        except ApiError as exc:
-            messagebox.showerror("发送失败", str(exc), parent=win)
-            return
-        if result.get("dev_code"):
-            code_e.delete(0, END)
-            code_e.insert(0, result["dev_code"])
-            hint.configure(text=f"开发模式验证码：{result['dev_code']}（已自动填入）")
-        else:
-            hint.configure(text="验证码已发送，请查收短信。")
-
-    send_btn.configure(command=send_sms)
-
-    def do_submit() -> None:
-        app.cfg["server"] = server_e.get().strip() or store.DEFAULT_SERVER
-        app.rebuild_api()
-        current = mode.get()
-        try:
-            if current == "sms":
-                phone = phone_e.get().strip()
-                code = code_e.get().strip()
-                if not phone or not code:
-                    messagebox.showwarning("提示", "请输入手机号和验证码", parent=win)
-                    return
-                result = app.api.sms_login(phone, code)
-            elif current == "register":
-                username = user_e.get().strip()
-                password = pwd_e.get()
-                if len(username) < 3:
-                    messagebox.showwarning("提示", "账号至少 3 个字符", parent=win)
-                    return
-                if len(password) < 6:
-                    messagebox.showwarning("提示", "密码至少 6 位", parent=win)
-                    return
-                if password != confirm_e.get():
-                    messagebox.showwarning("提示", "两次输入的密码不一致", parent=win)
-                    return
-                result = app.api.register(username, password, confirm_e.get())
-            else:
-                username = user_e.get().strip()
-                password = pwd_e.get()
-                if not username or not password:
-                    messagebox.showwarning("提示", "请输入账号和密码", parent=win)
-                    return
-                result = app.api.login(username, password)
-        except ApiError as exc:
-            messagebox.showerror("操作失败", str(exc), parent=win)
-            return
-        win.destroy()
-        app.on_login(result)
-
-    submit.configure(command=do_submit)
-    apply_mode()
-    user_e.focus_set()
-
-
-def _switch(app, win: Toplevel, username: str) -> None:
-    account = store.switch_account(app.cfg, username)
-    if not account:
-        messagebox.showerror("切换失败", "账号信息不完整，请重新登录", parent=win)
-        return
-    win.destroy()
-    app.rebuild_api()
-    app.on_account_switched(account)
 
 
 # --------------------------------------------------------------------------
@@ -583,169 +414,304 @@ def open_city_picker(app, parent_win, current: CityField, on_done) -> None:
 
 
 # --------------------------------------------------------------------------
-# 首次配置
-# --------------------------------------------------------------------------
-
-def open_setup(app, force: bool = False) -> None:
-    # 先拉取一次服务端资料，避免网页端已改过城市/唤醒词时这里仍显示旧值
-    app.pull_profile_quick()
-    win = _dialog(app, "首次配置", 460, 680)
-    _title(win, "完善个人信息", "用于时间、天气、语音偏好与唤醒设置，之后可在设置中修改")
-    city = _city_field(win, app, CityField(app.cfg.get("city_code", ""), app.cfg.get("city", "")))
-    places_e = _field(win, "常用地点", "，".join(app.cfg.get("common_places") or []))
-    lang_e = _field(win, "语言", app.cfg.get("language", "zh-CN"))
-    voice_e = _field(win, "音色", app.cfg.get("voice", "标准女声"))
-    wake_e = _field(win, "唤醒词", app.cfg.get("wake_word", "小爱同学"))
-    hotkey = _hotkey_field(win, app.cfg.get("hotkey", "Alt+V"))
-
-    top_var = BooleanVar(value=bool(app.cfg.get("topmost", True)))
-    Checkbutton(win, text="窗口始终置顶", variable=top_var, bg=BG, fg="#374151",
-                font=("Microsoft YaHei", 9), activebackground=BG).pack(anchor="w", padx=22, pady=(6, 0))
-    child_var = BooleanVar(value=bool(app.cfg.get("child_mode", False)))
-    Checkbutton(win, text="儿童模式（内容分级过滤、简化表达）", variable=child_var, bg=BG,
-                fg="#374151", font=("Microsoft YaHei", 9),
-                activebackground=BG).pack(anchor="w", padx=22, pady=(2, 6))
-
-    box = Frame(win, bg="#f8fafc", highlightbackground=BORDER, highlightthickness=1)
-    box.pack(fill=X, padx=22, pady=(4, 0))
-    Label(box, text="小米账号授权（局域网设备控制）", bg="#f8fafc", fg="#111827",
-          font=("Microsoft YaHei", 9, "bold")).pack(anchor="w", padx=10, pady=(8, 2))
-    Label(box, text="演示环境：点击“获取授权码”，再把授权码填入即可完成设备绑定；"
-                    "接入米家官方 OAuth 后此处将改为扫码授权。",
-          bg="#f8fafc", fg=MUTED, font=("Microsoft YaHei", 8), wraplength=390,
-          justify="left").pack(anchor="w", padx=10)
-    code_e = _field(box, "授权码", "", width=18)
-    auth_btn = _button(box, "获取并授权", lambda: None, primary=False, width=12)
-    auth_btn.pack(anchor="e", padx=10, pady=(0, 8))
-
-    def authorize() -> None:
-        try:
-            session = app.api.device_qr()
-            code = session.get("code", "")
-            code_e.delete(0, END)
-            code_e.insert(0, code)
-            result = app.api.device_auth(code)
-            auth_btn.configure(text=f"已绑定 {len(result.get('devices', []))} 个设备")
-        except ApiError as exc:
-            messagebox.showerror("授权失败", str(exc), parent=win)
-
-    auth_btn.configure(command=authorize)
-
-    hint = Label(win, text="", bg=BG, fg="#16a34a", font=("Microsoft YaHei", 9))
-    hint.pack(fill=X, padx=22, pady=(8, 0))
-
-    def finish() -> None:
-        try:
-            if not city.code:
-                messagebox.showwarning("请选择城市", "请在「所在城市」中选择省 / 市 / 县区。", parent=win)
-                return
-            if not hotkeys.is_valid(hotkey.spec):
-                messagebox.showwarning("快捷键无效", "请点击快捷键输入框后重新按下组合键。", parent=win)
-                return
-            app.apply_profile({
-                "city": city.label,
-                "city_code": city.code,
-                "common_places": [p.strip() for p in places_e.get().replace("，", ",").split(",") if p.strip()],
-                "language": lang_e.get().strip() or "zh-CN",
-                "voice": voice_e.get().strip() or "标准女声",
-                "wake_word": wake_e.get().strip() or "小爱同学",
-                "hotkey": hotkey.spec,
-                "topmost": top_var.get(),
-                "child_mode": child_var.get(),
-            })
-            app.cfg["setup_done"] = True
-            app.save()
-        except ApiError as exc:
-            messagebox.showwarning(
-                "已保存到本机",
-                f"{exc}\n\n城市与偏好已写入本机，联网后会自动上传服务端。", parent=win)
-        win.destroy()
-        app.append("meta", "配置已保存。\n")
-
-    _button(win, "完成配置", finish, primary=True, width=18).pack(pady=12, ipady=2)
-
-
-# --------------------------------------------------------------------------
 # 设置
 # --------------------------------------------------------------------------
 
-def open_settings(app) -> None:
-    # 打开设置时先从服务端取最新资料：网页端改过城市/唤醒词后，这里立即看到新值
-    app.pull_profile_quick()
-    win = _dialog(app, "设置", 500, 660)
-    _title(win, "设置", "城市与偏好双向同步：本机修改会写入服务端，服务端修改也会同步回本机")
+def _hint(parent, text: str, color: str = MUTED) -> Label:
+    label = Label(parent, text=text, bg=BG, fg=color, font=("Microsoft YaHei", 8),
+                  wraplength=500, justify="left", anchor="w")
+    label.pack(fill=X, padx=22, pady=(0, 2))
+    return label
 
-    city = _city_field(win, app, CityField(app.cfg.get("city_code", ""), app.cfg.get("city", "")))
-    places_e = _field(win, "常用地点", "，".join(app.cfg.get("common_places") or []))
-    lang_e = _field(win, "语言", app.cfg.get("language", "zh-CN"))
-    voice_e = _field(win, "音色", app.cfg.get("voice", "标准女声"))
-    wake_e = _field(win, "唤醒词", app.cfg.get("wake_word", "小爱同学"))
-    hotkey = _hotkey_field(win, app.cfg.get("hotkey", "Alt+V"))
-    dnd_e = _field(win, "免打扰", f"{app.cfg.get('dnd_start', '')}-{app.cfg.get('dnd_end', '')}")
-    music_e = _field(win, "音乐目录", app.cfg.get("music_dir", ""))
+
+def _combo_row(parent, label: str, values: list[str], current: str,
+               editable: bool = False) -> StringVar:
+    """一行「标签 + 下拉框」。editable 时允许手输，音色和模型名常不在预设里。"""
+    row = Frame(parent, bg=BG)
+    row.pack(fill=X, padx=22, pady=5)
+    Label(row, text=label, bg=BG, fg="#374151", font=("Microsoft YaHei", 9),
+          width=9, anchor="w").pack(side=LEFT)
+    var = StringVar(value=current)
+    combo = ttk.Combobox(row, textvariable=var, values=values,
+                         state="normal" if editable else "readonly",
+                         font=("Microsoft YaHei", 9))
+    combo.pack(side=LEFT, fill=X, expand=True, ipady=3)
+    return var
+
+
+TTS_VOICES = [
+    "zh-CN-XiaoxiaoNeural",   # 晓晓，女声，默认
+    "zh-CN-XiaoyiNeural",     # 晓伊，女声，偏年轻
+    "zh-CN-YunxiNeural",      # 云希，男声
+    "zh-CN-YunjianNeural",    # 云健，男声，浑厚
+    "zh-CN-YunyangNeural",    # 云扬，男声，播音腔
+]
+
+
+def open_settings(app) -> None:
+    """单机版设置：模型 / 语音 / 界面三页，全部写本机文件，不访问网络。"""
+    settings = app.api.settings
+    win = _dialog(app, "设置", 620, 660)
+    _title(win, "设置", f"全部保存在本机：{settings.path}")
+
+    footer = Frame(win, bg=BG)
+    footer.pack(side="bottom", fill=X, padx=22, pady=(6, 14))
+    nb = ttk.Notebook(win)
+    nb.pack(fill=BOTH, expand=True, padx=16, pady=(0, 2))
+    model_page = Frame(nb, bg=BG)
+    voice_page = Frame(nb, bg=BG)
+    ui_page = Frame(nb, bg=BG)
+    nb.add(model_page, text="  模型  ")
+    nb.add(voice_page, text="  语音  ")
+    nb.add(ui_page, text="  界面  ")
+
+    # ------------------------------------------------------------------
+    # 模型
+    # ------------------------------------------------------------------
+    base_e = _field(model_page, "服务地址", str(settings.get("llm_base")))
+    _hint(model_page, "Ollama 默认 http://127.0.0.1:11434/v1；LM Studio、vLLM 等填各自兼容 OpenAI 的 /v1 地址。")
+    model_e = _field(model_page, "模型名", str(settings.get("llm_model")))
+    key_e = _field(model_page, "API Key", show="*")
+    key_state = settings.public_view()
+    key_hint = _hint(model_page, ("已保存：" + key_state["llm_key"]) if key_state["llm_key_set"]
+                     else "未设置。本地 Ollama 一般不需要 Key；留空表示保持现状。")
+
+    temp_e = _field(model_page, "温度", str(settings.get("llm_temperature")))
+    tokens_e = _field(model_page, "回复上限", str(settings.get("llm_max_tokens")))
+    timeout_e = _field(model_page, "超时秒", str(settings.get("llm_timeout")))
+
+    models_box = Listbox(model_page, height=4, font=("Microsoft YaHei", 9), activestyle="none")
+    models_box.pack(fill=X, padx=22, pady=(8, 0))
+    result = _hint(model_page, "点「测试连接」可确认地址与模型是否可用。")
+    busy = {"flag": False}
+
+    def fill_model(_event=None) -> None:
+        selection = models_box.curselection()
+        if selection:
+            model_e.delete(0, END)
+            model_e.insert(0, models_box.get(selection[0]))
+
+    models_box.bind("<Double-Button-1>", fill_model)
+
+    def finish(text: str, color: str) -> None:
+        busy["flag"] = False
+        result.configure(text=text, fg=color)
+
+    def test_connection() -> None:
+        if busy["flag"]:
+            return
+        busy["flag"] = True
+        result.configure(text="正在连接模型服务…", fg="#d97706")
+        base = base_e.get().strip()
+        model = model_e.get().strip()
+        key = key_e.get().strip() or settings.llm_key
+
+        def worker() -> None:
+            from core.llm import LLMClient, LLMError
+            client = LLMClient(base, model, key, timeout=15)
+            try:
+                names = client.models()
+            except LLMError as exc:
+                app.post(lambda: finish(f"连不上：{exc.message} {exc.hint}".strip(), "#dc2626"))
+                return
+
+            def apply_result() -> None:
+                models_box.delete(0, END)
+                for name in names:
+                    models_box.insert(END, name)
+                if not names:
+                    finish("服务可达，但还没有下载任何模型（ollama pull 一个再来）。", "#d97706")
+                elif model and model not in names:
+                    finish(f"服务可达，但列表里没有 {model}；双击下面可用模型填入。", "#d97706")
+                else:
+                    finish(f"连接正常，可用模型 {len(names)} 个。", "#059669")
+
+            app.post(apply_result)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    model_actions = Frame(model_page, bg=BG)
+    model_actions.pack(fill=X, padx=22, pady=(6, 0))
+    _button(model_actions, "测试连接", test_connection, primary=True, width=11).pack(side=LEFT)
+
+    def clear_key() -> None:
+        settings.set_llm_key("")
+        key_e.delete(0, END)
+        key_hint.configure(text="已清除本机保存的 API Key。", fg="#059669")
+
+    _button(model_actions, "清除已存 Key", clear_key, width=12).pack(side=LEFT, padx=8)
+
+    # ------------------------------------------------------------------
+    # 语音
+    # ------------------------------------------------------------------
+    wake_var = BooleanVar(value=bool(app.cfg.get("wake_enabled", True)))
+    tts_var = BooleanVar(value=bool(app.cfg.get("tts_enabled", True)))
+    for text, var in (("启用语音唤醒（常驻监听麦克风，说唤醒词即开始对话）", wake_var),
+                      ("朗读回答（语音播报）", tts_var)):
+        Checkbutton(voice_page, text=text, variable=var,
+                    bg=BG, fg="#374151", font=("Microsoft YaHei", 9),
+                    activebackground=BG).pack(anchor="w", padx=22, pady=2)
+    wake_e = _field(voice_page, "唤醒词", app.cfg.get("wake_word", "小爱同学"))
+
+    Label(voice_page, text="语音识别（本机 faster-whisper）", bg=BG, fg="#111827",
+          font=("Microsoft YaHei", 9, "bold")).pack(anchor="w", padx=22, pady=(8, 0))
+    asr_model = _combo_row(voice_page, "识别模型", ["tiny", "base", "small", "medium"],
+                           str(settings.get("asr_model")), editable=True)
+    lang_e = _field(voice_page, "识别语言", str(settings.get("asr_language")))
+    asr_device = _combo_row(voice_page, "识别设备", ["auto", "cpu", "cuda"],
+                            str(settings.get("asr_device")))
+    if not app.api.recognizer.available:
+        _hint(voice_page, "尚未安装 faster-whisper：语音输入不可用，文字聊天不受影响。"
+                          "安装命令 pip install faster-whisper", "#d97706")
+
+    Label(voice_page, text="语音合成", bg=BG, fg="#111827",
+          font=("Microsoft YaHei", 9, "bold")).pack(anchor="w", padx=22, pady=(8, 0))
+    tts_engine = _combo_row(voice_page, "播报引擎", ["edge", "sapi"], str(settings.get("tts_engine")))
+    voice_e = _combo_row(voice_page, "音色", TTS_VOICES, str(settings.get("tts_voice")),
+                         editable=True)
+    _hint(voice_page, "edge 音质好但需要联网，失败会自动改用 Windows 自带的 sapi（离线可用）。")
+
+    voice_actions = Frame(voice_page, bg=BG)
+    voice_actions.pack(fill=X, padx=22, pady=(8, 0))
+    _button(voice_actions, "麦克风自检", lambda: open_mic_check(app), width=11).pack(side=LEFT)
+    _button(voice_actions, "试听", lambda: _test_voice(app, win, voice_e.get().strip(),
+                                                     tts_engine.get().strip(), tts_var.get()),
+            width=8).pack(side=LEFT, padx=8)
+
+    # ------------------------------------------------------------------
+    # 界面
+    # ------------------------------------------------------------------
+    nick_e = _field(ui_page, "称呼", str(settings.get("nickname")))
+    _hint(ui_page, "称呼用于模型回答时的语气；留空就直接称呼“你”。")
+    city = _city_field(ui_page, app, CityField(app.cfg.get("city_code") or
+                                               str(settings.get("city_code") or ""),
+                                               app.cfg.get("city") or str(settings.get("city") or "")))
+
+    vol_row = Frame(ui_page, bg=BG)
+    vol_row.pack(fill=X, padx=22, pady=5)
+    Label(vol_row, text="播报音量", bg=BG, fg="#374151", font=("Microsoft YaHei", 9),
+          width=9, anchor="w").pack(side=LEFT)
+    volume_scale = Scale(vol_row, from_=0, to=100, orient=HORIZONTAL, bg=BG,
+                         highlightthickness=0, length=200, showvalue=True)
+    volume_scale.set(int(app.cfg.get("volume", 60)))
+    volume_scale.pack(side=LEFT)
 
     top_var = BooleanVar(value=bool(app.cfg.get("topmost", True)))
-    wake_var = BooleanVar(value=bool(app.cfg.get("wake_enabled", False)))
-    tts_var = BooleanVar(value=bool(app.cfg.get("tts_enabled", True)))
-    child_var = BooleanVar(value=bool(app.cfg.get("child_mode", False)))
-    for text, var in (("窗口始终置顶", top_var), ("启用语音唤醒（需服务端配置 ASR）", wake_var),
-                      ("朗读回答（语音播报）", tts_var), ("儿童模式", child_var)):
-        Checkbutton(win, text=text, variable=var, bg=BG, fg="#374151",
-                    font=("Microsoft YaHei", 9), activebackground=BG).pack(anchor="w", padx=22, pady=1)
+    Checkbutton(ui_page, text="窗口始终置顶", variable=top_var, bg=BG, fg="#374151",
+                font=("Microsoft YaHei", 9), activebackground=BG).pack(anchor="w", padx=22, pady=2)
 
-    actions = Frame(win, bg=BG)
-    actions.pack(fill=X, padx=22, pady=(10, 0))
-    _button(actions, "声纹档案", lambda: open_voiceprints(app), width=9).pack(side=LEFT)
-    _button(actions, "麦克风自检", lambda: open_mic_check(app), width=10).pack(side=LEFT, padx=6)
-    _button(actions, "修改密码", lambda: open_password(app), width=9).pack(side=LEFT)
-    _button(actions, "清空缓存", lambda: _clear_local(app, win), width=9).pack(side=LEFT, padx=6)
+    hotkey = _hotkey_field(ui_page, app.cfg.get("hotkey", "Alt+V"))
 
+    dnd_e = _field(ui_page, "免打扰", f"{app.cfg.get('dnd_start', '')}-{app.cfg.get('dnd_end', '')}")
+    _hint(ui_page, "免打扰时段内不播报（例如 22:30-07:00）；留空表示全天播报。")
+
+    music_row = Frame(ui_page, bg=BG)
+    music_row.pack(fill=X, padx=22, pady=5)
+    Label(music_row, text="音乐目录", bg=BG, fg="#374151", font=("Microsoft YaHei", 9),
+          width=9, anchor="w").pack(side=LEFT)
+    music_e = Entry(music_row, font=("Microsoft YaHei", 9), relief="solid", bd=1,
+                    highlightthickness=0)
+    music_e.insert(0, str(app.cfg.get("music_dir", "")))
+    music_e.pack(side=LEFT, fill=X, expand=True, ipady=4)
+    _button(music_row, "浏览", lambda: _pick_dir(music_e), width=6).pack(side=LEFT, padx=(8, 0))
+
+    data_actions = Frame(ui_page, bg=BG)
+    data_actions.pack(fill=X, padx=22, pady=(10, 0))
+    _button(data_actions, "清空对话", lambda: (app.clear_chat(), win.destroy()), width=9).pack(side=LEFT)
+    _button(data_actions, "打开数据目录", lambda: os.startfile(str(settings.path.parent)),
+            width=12).pack(side=LEFT, padx=8)
+
+    # ------------------------------------------------------------------
+    # 保存
+    # ------------------------------------------------------------------
     def save() -> None:
-        dnd_text = dnd_e.get().replace("－", "-").replace("—", "-").strip()
-        start = end = ""
-        if "-" in dnd_text:
-            start, end = [part.strip() for part in dnd_text.split("-", 1)]
-        if not city.code:
-            messagebox.showwarning("请选择城市", "请在「所在城市」中选择省 / 市 / 县区。", parent=win)
+        base = base_e.get().strip() or "http://127.0.0.1:11434/v1"
+        model = model_e.get().strip()
+        if not model:
+            messagebox.showwarning("需要模型名", "请填写模型名，例如 qwen2.5:7b。", parent=win)
             return
         if not hotkeys.is_valid(hotkey.spec):
             messagebox.showwarning("快捷键无效", "请点击快捷键输入框后重新按下组合键。", parent=win)
             return
-        server_error = ""
         try:
-            app.apply_profile({
-                "city": city.label,
-                "city_code": city.code,
-                "common_places": [p.strip() for p in places_e.get().replace("，", ",").split(",") if p.strip()],
-                "language": lang_e.get().strip() or "zh-CN",
-                "voice": voice_e.get().strip() or "标准女声",
-                "wake_word": wake_e.get().strip() or "小爱同学",
-                "hotkey": hotkey.spec,
-                "dnd_start": start, "dnd_end": end,
-                "topmost": top_var.get(), "child_mode": child_var.get(),
-            })
-        except ApiError as exc:
-            # apply_profile 已先写入本机并标记待上传，网络恢复后会自动同步
-            server_error = str(exc)
-        app.cfg.update({"wake_enabled": wake_var.get(), "tts_enabled": tts_var.get(),
-                        "music_dir": music_e.get().strip()})
+            temperature = max(0.0, min(2.0, float(temp_e.get().strip() or 0.6)))
+            max_tokens = max(64, int(float(tokens_e.get().strip() or 800)))
+            timeout = max(10, int(float(timeout_e.get().strip() or 90)))
+        except ValueError:
+            messagebox.showwarning("数值无效", "温度、回复上限、超时都要填数字。", parent=win)
+            return
+        dnd_text = dnd_e.get().replace("－", "-").replace("—", "-").strip()
+        dnd_start = dnd_end = ""
+        if "-" in dnd_text:
+            dnd_start, dnd_end = [part.strip() for part in dnd_text.split("-", 1)]
+        city_label = city.label or str(settings.get("city") or "")
+
+        settings.update(
+            llm_base=base, llm_model=model, llm_temperature=temperature,
+            llm_max_tokens=max_tokens, llm_timeout=timeout,
+            asr_model=asr_model.get().strip() or "base",
+            asr_language=lang_e.get().strip() or "zh",
+            asr_device=asr_device.get().strip() or "auto",
+            tts_engine=tts_engine.get().strip() or "edge",
+            tts_voice=voice_e.get().strip() or "zh-CN-XiaoxiaoNeural",
+            nickname=nick_e.get().strip(),
+            city=city_label, city_code=city.code or "",
+        )
+        if key_e.get().strip():
+            settings.set_llm_key(key_e.get().strip())
+        app.cfg.update({
+            "wake_enabled": bool(wake_var.get()),
+            "wake_word": wake_e.get().strip() or "小爱同学",
+            "tts_enabled": bool(tts_var.get()),
+            "topmost": bool(top_var.get()),
+            "volume": int(volume_scale.get()),
+            "hotkey": hotkey.spec,
+            "dnd_start": dnd_start, "dnd_end": dnd_end,
+            "music_dir": music_e.get().strip(),
+            "city": city_label, "city_code": city.code or "",
+        })
         app.save()
+        app.rebuild_api()
+        app.media.set_volume(int(volume_scale.get()))
         app.apply_local_prefs()
         win.destroy()
-        if server_error:
-            app.append("meta", "设置已保存到本机，联网后会自动同步到服务端。\n")
-            messagebox.showwarning(
-                "已保存到本机",
-                f"{server_error}\n\n城市与偏好已写入本机，联网后会自动上传服务端。", parent=app.root)
-        else:
-            app.append("meta", f"设置已更新并同步到服务端（城市：{city.label}）。\n")
+        app.append("meta", f"设置已保存：模型 {model}，播报{'开' if tts_var.get() else '关'}，"
+                           f"唤醒{'开' if wake_var.get() else '关'}。\n")
         if not getattr(app, "hotkey_ok", True):
             messagebox.showwarning(
                 "快捷键未生效",
                 f"快捷键 {app.cfg.get('hotkey', '')} 注册失败，可能被其他程序占用。\n"
-                "请重新设置一个组合键（读写文件通常需要管理员权限）。", parent=app.root)
+                "请重新设置一个组合键（读写按键通常需要管理员权限）。", parent=app.root)
 
-    _button(win, "保存设置", save, primary=True, width=16).pack(pady=12, ipady=2)
+    _button(footer, "取消", win.destroy, width=9).pack(side=RIGHT)
+    _button(footer, "保存设置", save, primary=True, width=14).pack(side=RIGHT, padx=8)
+
+
+def _pick_dir(entry) -> None:
+    """选目录并回填到输入框。"""
+    path = filedialog.askdirectory(initialdir=entry.get().strip() or os.path.expanduser("~"))
+    if path:
+        entry.delete(0, END)
+        entry.insert(0, os.path.normpath(path))
+
+
+def _test_voice(app, parent, voice: str, engine: str, enabled: bool) -> None:
+    """按当前页面上填的音色试播一句，不用先保存。"""
+    if not enabled:
+        messagebox.showinfo("播报已关闭", "先勾选「朗读回答」再试听。", parent=parent)
+        return
+    text = "你好，我是 DXA，语音设置已经生效。"
+
+    def worker() -> None:
+        from core.tts import Speaker, TTSError
+        try:
+            data, mime = Speaker(engine, voice).synthesize(text)
+        except TTSError as exc:
+            app.post(lambda: messagebox.showerror("试听失败", str(exc), parent=parent))
+            return
+        audio.AudioPlayer().play(data, mime, int(app.cfg.get("volume", 60)))
+
+    threading.Thread(target=worker, daemon=True).start()
 
 
 def open_mic_check(app) -> None:
@@ -847,44 +813,6 @@ def open_mic_check(app) -> None:
     _button(row, "刷新列表", lambda: (win.destroy(), open_mic_check(app)), width=9).pack(side=LEFT)
 
 
-def _clear_local(app, parent) -> None:
-    if not messagebox.askyesno("清空本地缓存", "将清除本地设备缓存、对话内容与登录令牌以外的配置，"
-                                               "服务端历史不受影响。继续吗？", parent=parent):
-        return
-    app.cfg["local_devices"] = {}
-    app.cfg["conversation_id"] = ""
-    app.local_devices = {}
-    app.save()
-    app.clear_chat()
-    app.append("meta", "本地缓存已清空。\n")
-
-
-def open_password(app) -> None:
-    win = _dialog(app, "修改密码", 380, 300)
-    _title(win, "修改密码")
-    old_e = _field(win, "原密码", show="*")
-    new_e = _field(win, "新密码", show="*")
-    confirm_e = _field(win, "确认密码", show="*")
-
-    def submit() -> None:
-        if len(new_e.get()) < 6:
-            messagebox.showwarning("提示", "新密码至少 6 位", parent=win)
-            return
-        if new_e.get() != confirm_e.get():
-            messagebox.showwarning("提示", "两次输入的新密码不一致", parent=win)
-            return
-        try:
-            app.api.change_password(old_e.get(), new_e.get(), confirm_e.get())
-        except ApiError as exc:
-            messagebox.showerror("修改失败", str(exc), parent=win)
-            return
-        messagebox.showinfo("成功", "密码已修改，请重新登录。", parent=win)
-        win.destroy()
-        app.logout()
-
-    _button(win, "确认修改", submit, primary=True, width=14).pack(pady=14, ipady=2)
-
-
 # --------------------------------------------------------------------------
 # 历史
 # --------------------------------------------------------------------------
@@ -935,7 +863,7 @@ def open_history(app) -> None:
         messagebox.showinfo("导出成功", f"已保存到：{path}", parent=win)
 
     def clear() -> None:
-        if not messagebox.askyesno("清空历史", "确定清空服务端全部指令历史？此操作不可恢复。", parent=win):
+        if not messagebox.askyesno("清空历史", "确定清空本机全部指令历史？此操作不可恢复。", parent=win):
             return
         try:
             app.api.clear_history()
@@ -1166,88 +1094,3 @@ def open_reminders(app) -> None:
 
     load_reminders()
     load_memos()
-
-
-# --------------------------------------------------------------------------
-# 声纹档案
-# --------------------------------------------------------------------------
-
-def open_voiceprints(app) -> None:
-    win = _dialog(app, "声纹档案", 460, 440)
-    _title(win, "声纹档案", "为家庭成员登记声纹后，对话会标注说话人（轻量特征，仅本地保存）")
-    name_e = _field(win, "成员称呼", "")
-    listbox = Listbox(win, height=8)
-    listbox.pack(fill=BOTH, expand=True, padx=22, pady=6)
-    status = Label(win, text="", bg=BG, fg=MUTED, font=("Microsoft YaHei", 9))
-    status.pack(fill=X, padx=22)
-
-    def refresh() -> None:
-        listbox.delete(0, END)
-        for item in app.cfg.get("voiceprints", []):
-            listbox.insert(END, item.get("name", ""))
-
-    recorder = audio.Recorder()
-    samples: list[list[float]] = []
-
-    def record() -> None:
-        name = name_e.get().strip()
-        if not name:
-            messagebox.showwarning("提示", "请先填写成员称呼", parent=win)
-            return
-        if not recorder.available:
-            messagebox.showerror("无法录音", "当前环境未安装 sounddevice，无法录制声纹", parent=win)
-            return
-        samples.clear()
-        status.configure(text="请连续朗读 3 句话，正在录音…", fg="#dc2626")
-
-        def capture(index: int) -> None:
-            if index >= 3:
-                save(name)
-                return
-            status.configure(text=f"第 {index + 1}/3 段录音中，请说话…", fg="#dc2626")
-
-            def done(wav, error) -> None:
-                if wav:
-                    samples.append(audio.voiceprint_vector(wav))
-                app.post(lambda: capture(index + 1))
-
-            recorder.start(done, max_seconds=4, silence_ms=600)
-
-        capture(0)
-
-    def save(name: str) -> None:
-        vectors = [v for v in samples if v]
-        if len(vectors) < 2:
-            status.configure(text="录音样本不足，请重试", fg="#dc2626")
-            return
-        averaged = [round(sum(column) / len(vectors), 5) for column in zip(*vectors)]
-        profiles = [p for p in app.cfg.get("voiceprints", []) if p.get("name") != name]
-        profiles.append({"name": name, "vector": averaged,
-                         "created_at": datetime.now().isoformat(timespec="seconds")})
-        app.cfg["voiceprints"] = profiles
-        app.save()
-        try:
-            app.api.update_profile(voiceprints=profiles)
-        except ApiError:
-            pass
-        status.configure(text=f"已保存 {name} 的声纹", fg="#16a34a")
-        refresh()
-
-    def remove() -> None:
-        selection = listbox.curselection()
-        if not selection:
-            return
-        name = listbox.get(selection[0])
-        app.cfg["voiceprints"] = [p for p in app.cfg.get("voiceprints", []) if p.get("name") != name]
-        app.save()
-        try:
-            app.api.update_profile(voiceprints=app.cfg["voiceprints"])
-        except ApiError:
-            pass
-        refresh()
-
-    bar = Frame(win, bg=BG)
-    bar.pack(fill=X, padx=22, pady=10)
-    _button(bar, "录音登记", record, primary=True, width=12).pack(side=LEFT)
-    _button(bar, "删除", remove, width=8).pack(side=LEFT, padx=6)
-    refresh()

@@ -144,7 +144,9 @@ def test_local_api_routes_regions_and_tts(tmp_path: Path, monkeypatch) -> None:
                             "synthesize": lambda _self, text: (b"RIFFfake", "audio/wav")})()))
     assert api.download(url) == b"RIFFfake"
 
-    assert api.devices() == [] and api.scenes() == []
+    # 单机版没有设备与场景：这些接口在 v2.0 已经删掉，调不到才是预期
+    assert not hasattr(api, "devices")
+    assert not hasattr(api, "scenes")
     store.close()
 
 

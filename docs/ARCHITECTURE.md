@@ -59,6 +59,17 @@
 6. 界面显示，`speak()` 取 `/api/v1/voice/stream`（本地实现返回 `local-tts://`）→
    `download()` 触发 `core.tts` 合成 → `AudioPlayer` 播放。
 
+## 配置分两处，职责不重叠
+
+| 文件 | 位置 | 存什么 | 谁写 |
+|---|---|---|---|
+| `settings.json` | `%USERPROFILE%\.dxa-desktop\` | 模型地址/模型名/Key、识别与合成参数、称呼与城市 | 设置页「模型 / 语音 / 界面」 |
+| `client.json` | `%USERPROFILE%\.dxa\` | 窗口置顶、音量、快捷键、免打扰、唤醒开关、音乐目录 | 主窗口与设置页 |
+
+引擎参数放 `core.settings`，界面偏好放 `client.store`——这样换模型不需要动窗口状态，
+换窗口状态也不用重载模型实例。`client.json` 读取时只认当前定义了键，
+1.6 系列留下的 `server` / `token` / `accounts` 会被直接丢弃，不需要手工删文件。
+
 ## 线程与卡死防护
 
 - Tkinter 只在主线程操作；工作线程一律 `post(callback)` 投递，队列每 40ms 排空一次。

@@ -52,9 +52,14 @@ def _install_tk_stub() -> None:
         setattr(messagebox, name, _noop)
     tk.messagebox = messagebox
 
+    filedialog = types.ModuleType("tkinter.filedialog")
+    filedialog.askdirectory = _noop
+    tk.filedialog = filedialog
+
     sys.modules["tkinter"] = tk
     sys.modules["tkinter.ttk"] = ttk
     sys.modules["tkinter.messagebox"] = messagebox
+    sys.modules["tkinter.filedialog"] = filedialog
 
 
 class _FakeApi:
@@ -120,12 +125,12 @@ def test_ask_worker_reports_error_instead_of_silence() -> None:
     import dxa_client
     from api import ApiError
 
-    app = _FakeApp(_FakeApi(error=ApiError("缺少访问令牌", 401)), eager=False)
-    dxa_client.DxaApp._ask_worker(app, "现在几点", "")
+    app = _FakeApp(_FakeApi(error=ApiError("模型服务不可用", 500)), eager=False)
+    dxa_client.DxaApp._ask_worker(app, "现在几点")
 
     assert len(app.events) == 1, "必须投递一个错误回调"
     app.events[0]()  # 旧实现这里直接抛 NameError
-    assert app.events[-1] == ("ask_error", "现在几点", 401)
+    assert app.events[-1] == ("ask_error", "现在几点", 500)
 
 
 def test_menu_has_no_account_or_device_entries() -> None:

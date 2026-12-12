@@ -1,7 +1,11 @@
-# DXA 客户端依赖（Tkinter 随 Python 官方安装包提供）
+# DXA Desktop 依赖（Tkinter 随 Python 官方安装包提供）
 pystray>=0.19        # 系统托盘常驻与菜单
 Pillow>=10           # 托盘图标绘制
 sounddevice>=0.4.6   # 麦克风录音与 VAD
 keyboard>=0.13.5     # 全局快捷键（默认 Alt+V）
-# 可选：本地唤醒词门控（减少云端 ASR 上传），安装后需自行下载 wakeword 模型
+edge-tts>=6.1        # 默认播报引擎；失败自动回落 Windows SAPI
+
+# 可选：本地语音识别，未安装时只保留文字输入（首次识别会下载 base 模型约 150MB）
+# faster-whisper>=1.0
+# 可选：本地唤醒词门控（减少识别调用），安装后需自行下载 wakeword 模型
 # openwakeword>=0.5.1

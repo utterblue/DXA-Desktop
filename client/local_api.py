@@ -80,62 +80,6 @@ class LocalApi:
             self._speaker = None
 
     # ------------------------------------------------------------------
-    # 账号（单机版没有账号体系，保留接口只为兼容界面）
-    # ------------------------------------------------------------------
-    def login(self, username: str = "本机用户", password: str = "") -> dict:
-        return {"access_token": "local", "refresh_token": "local",
-                "username": username or "本机用户", "expires_in": 0}
-
-    def register(self, username: str = "", password: str = "", confirm: str = "",
-                 phone: str = "") -> dict:
-        return self.login(username or "本机用户")
-
-    def sms_send(self, phone: str) -> dict:
-        raise ApiError("单机版没有短信登录，直接用本机即可")
-
-    def sms_login(self, phone: str, code: str) -> dict:
-        raise ApiError("单机版没有短信登录，直接用本机即可")
-
-    def refresh(self) -> bool:
-        return True
-
-    def logout(self) -> None:
-        return None
-
-    def change_password(self, old: str, new: str, confirm: str) -> dict:
-        raise ApiError("单机版没有账号密码，无需修改")
-
-    def profile(self, timeout: float = 15.0) -> dict:
-        s = self.settings
-        return {
-            "username": "本机用户",
-            "nickname": s.get("nickname", ""),
-            "city": s.get("city", ""),
-            "province": s.get("province", ""),
-            "district": s.get("district", ""),
-            "city_code": s.get("city_code", ""),
-            "common_places": [],
-            "language": "zh-CN",
-            "voice": s.get("tts_voice"),
-            "wake_word": s.get("wake_word"),
-            "hotkey": s.get("hotkey"),
-            "dnd_start": "",
-            "dnd_end": "",
-            "child_mode": False,
-            "voiceprints": [],
-        }
-
-    def update_profile(self, **fields: Any) -> dict:
-        mapping = {"city": "city", "province": "province", "district": "district",
-                   "city_code": "city_code", "nickname": "nickname",
-                   "wake_word": "wake_word", "hotkey": "hotkey"}
-        for source, target in mapping.items():
-            if source in fields and fields[source] is not None:
-                self.settings.set(target, fields[source], save=False)
-        self.settings.save()
-        return self.profile()
-
-    # ------------------------------------------------------------------
     # 状态
     # ------------------------------------------------------------------
     def health(self) -> dict:
@@ -148,9 +92,6 @@ class LocalApi:
             "asr": self.recognizer.available,
             "llm_model": s.get("llm_model"),
             "llm_base": s.get("llm_base"),
-            "devices": False,
-            "scenes": False,
-            "multi_user": False,
             "local": True,
         }
 
@@ -221,40 +162,6 @@ class LocalApi:
         return {"ok": True, "log_id": log_id, "helpful": bool(helpful)}
 
     # ------------------------------------------------------------------
-    # 设备与场景：单机版明确不支持
-    # ------------------------------------------------------------------
-    def devices(self) -> list:
-        return []
-
-    def device_status(self, device_id: str) -> dict:
-        raise ApiError("单机版不提供设备状态", 404)
-
-    def control(self, device_id: str, action: str, value: Any = None) -> dict:
-        raise ApiError("单机版不提供设备控制", 404)
-
-    def report(self, device_id: str, action: str, status: str = "success",
-               detail: str = "", value: Any = None) -> dict:
-        raise ApiError("单机版不提供设备控制", 404)
-
-    def device_qr(self) -> dict:
-        raise ApiError("单机版不需要设备授权", 404)
-
-    def device_auth(self, code: str) -> dict:
-        raise ApiError("单机版不需要设备授权", 404)
-
-    def scenes(self) -> list:
-        return []
-
-    def create_scene(self, name: str, actions: list) -> dict:
-        raise ApiError("单机版不提供场景联动", 404)
-
-    def delete_scene(self, scene_id: str) -> dict:
-        raise ApiError("单机版不提供场景联动", 404)
-
-    def run_scene(self, scene_id: str) -> dict:
-        raise ApiError("单机版不提供场景联动", 404)
-
-    # ------------------------------------------------------------------
     # 提醒与备忘
     # ------------------------------------------------------------------
     def reminders(self) -> list:
@@ -283,15 +190,6 @@ class LocalApi:
 
     def delete_memo(self, memo_id: str) -> dict:
         return {"ok": self.store.delete_memo(memo_id)}
-
-    # ------------------------------------------------------------------
-    # 媒体（音量等由客户端本地模块处理，这里只报成功）
-    # ------------------------------------------------------------------
-    def media_state(self) -> dict:
-        return {"volume": int(self.settings.get("volume", 70)), "playing": False}
-
-    def media_command(self, action: str, value: Any = None, track: str = "") -> dict:
-        return {"ok": True, "action": action, "value": value}
 
     # ------------------------------------------------------------------
     # 自定义技能与历史

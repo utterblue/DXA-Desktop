@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 """DXA Windows 桌面客户端（Tkinter）。
 
-功能对齐《软件开发任务书》客户端章节：
-多用户/手机验证码登录、多账号切换、首次配置、桌面置顶与托盘、VAD 录音与
-超时保护、语音文字同步反馈、打断与重播、局域网设备控制、历史、离线降级、
-自定义唤醒词与免打扰、声纹档案、提醒备忘与媒体控制。
+单机版：模型与语音全部跑在本机，没有账号、没有服务端、没有设备控制。
+界面保留对话、提醒备忘、自定义技能、历史，以及桌面置顶与托盘、
+VAD 录音与超时保护、语音文字同步反馈、打断与重播、自定义唤醒词与免打扰。
 """
 from __future__ import annotations
 
@@ -12,7 +11,6 @@ import queue
 import random
 import sys
 import traceback
-import webbrowser
 import threading
 import time
 import urllib.parse
@@ -63,18 +61,10 @@ BG = "#f4f6fb"
 CARD = "#ffffff"
 
 INTENT_LABEL = {
-    "time": "时间", "calendar": "日历", "weather": "天气", "calculate": "计算",
-    "convert": "换算", "translate": "翻译", "device": "设备", "device_status": "设备状态",
-    "scene": "场景", "reminder": "提醒", "memo": "备忘", "media": "媒体",
-    "traffic": "路况", "restriction": "限行", "find_phone": "找手机",
-    "encyclopedia": "百科", "qa": "问答", "custom_skill": "技能", "wake": "唤醒",
-}
-
-
-DEV_TYPE_LABELS = {
-    "light": "灯光", "ac": "空调", "purifier": "空气净化器", "robot": "扫地机器人",
-    "tv": "电视", "curtain": "窗帘", "humidifier": "加湿器", "switch": "开关/插座",
-    "fan": "风扇", "water_heater": "热水器", "speaker": "音箱",
+    "time": "时间", "date": "日期", "reminder": "提醒", "reminder_list": "提醒列表",
+    "reminder_help": "提醒帮助", "memo": "备忘", "memo_list": "备忘列表",
+    "memo_done": "备忘完成", "memo_help": "备忘帮助", "custom_skill": "技能",
+    "qa": "问答", "about": "介绍", "weather_missing": "天气", "media": "媒体",
 }
 
 
@@ -110,10 +100,7 @@ class DxaApp:
         self.hotkey_ok = True
         self._speak_done = threading.Event()
         self._speak_done.set()
-        self._profile_synced_at = 0.0
-        self._auth_prompt_at = 0.0
         self._reminder_seen: set[str] = set()
-        self._selected_device: str = ""
         self._ui_queue: "queue.Queue" = queue.Queue()
         self.caps: dict = {}
         self.tts_ready: bool | None = None
@@ -129,16 +116,8 @@ class DxaApp:
         self.apply_local_prefs(initial=True)
 
         self.recorder.set_level_callback(self._on_level)
-        if not self.cfg.get("token"):
-            # 单机版没有账号，首次运行直接把本机标记为“已登录”，不再弹登录窗口
-            self.cfg["token"] = "local"
-            store.save_config(self.cfg)
-        if self.cfg.get("token"):
-            self.check_health()
-            # 启动、联网后就与服务端资料对齐（城市/区县编码），网页端改过城市也能同步回本机
-            self._sync_profile_background(notify=True)
-        else:
-            self.root.after(300, lambda: dialogs.open_login(self))
+        # 单机版没有账号与登录：启动即用，模型与本机能力就是全部状态
+        self.check_health()
         self._poll_reminders()
         self._poll_health()
         self._drain_ui_queue()
@@ -150,11 +129,6 @@ class DxaApp:
         self.cfg["conversation_id"] = self.conversation_id
         self.cfg["volume"] = self.media.volume
         store.save_config(self.cfg)
-
-    def _store_tokens(self, token: str, refresh: str) -> None:
-        self.cfg["token"] = token
-        self.cfg["refresh_token"] = refresh
-        store.update_active_account(self.cfg)
 
     def rebuild_api(self) -> None:
         """设置改动后重建本地数据层（模型地址、语音引擎换新实例）。"""
@@ -215,9 +189,9 @@ class DxaApp:
                               font=("Microsoft YaHei", 9), cursor="hand2",
                               command=self.toggle_topmost)
         self.pin_btn.pack(side=RIGHT, padx=8)
-        self.account_label = Label(title, text=self._account_text(), bg="#f8fafc", fg=MUTED,
-                                   font=("Microsoft YaHei", 8))
-        self.account_label.pack(side=RIGHT, padx=4)
+        self.model_label = Label(title, text=self._model_text(), bg="#f8fafc", fg=MUTED,
+                                 font=("Microsoft YaHei", 8))
+        self.model_label.pack(side=RIGHT, padx=4)
 
         self.body = Frame(self.card, bg=CARD)
         self.body.pack(fill=BOTH, expand=True)
@@ -225,7 +199,7 @@ class DxaApp:
         self.status_bar = Frame(self.card, bg="#fafbfc", height=28)
         self.status_bar.pack(side="bottom", fill=X, before=self.body)
         self.status_bar.pack_propagate(False)
-        self.status_online = Label(self.status_bar, text="● 离线", bg="#fafbfc", fg="#dc2626",
+        self.status_online = Label(self.status_bar, text="● 本地启动中", bg="#fafbfc", fg=MUTED,
                                    font=("Microsoft YaHei", 8), anchor="w", width=22)
         self.status_online.pack(side=LEFT, padx=10)
         self.status_hint = Label(self.status_bar, text="点击麦克风或按快捷键说话", bg="#fafbfc",
@@ -246,8 +220,8 @@ class DxaApp:
         self._build_menu()
         self.switch_tab("chat")
 
-    def _account_text(self) -> str:
-        """单机版没有账号，这里显示当前用的模型，一眼能看出接的是哪个。"""
+    def _model_text(self) -> str:
+        """顶部只显示当前模型：一眼能看出这句话是谁答的。"""
         model = str(self.api.settings.get("llm_model") or "未设置模型")
         return f"模型 {model}"
 
@@ -280,7 +254,8 @@ class DxaApp:
 
         self.suggest_row = Frame(self.bottom, bg=CARD)
         self.suggest_row.pack(side="top", fill=X, padx=16, pady=(2, 0), before=self.media_bar)
-        self._render_suggestions(["现在几点了", "今天天气怎么样", "把客厅空调调到 26 度", "设置 7 点闹钟"])
+        self._render_suggestions(["现在几点了", "提醒我 10 分钟后喝水",
+                                  "记一下：明天买牛奶", "我的备忘"])
 
         composer = Frame(self.bottom, bg=CARD, height=54)
         composer.pack(fill=X, padx=16, pady=(6, 10))
@@ -313,7 +288,6 @@ class DxaApp:
         for tag, color in (("user", "#111827"), ("ai", "#1d4ed8"), ("meta", "#9ca3af")):
             self.chat_text.tag_config(tag, foreground=color)
         self.chat_text.tag_config("intent", foreground="#059669", font=("Microsoft YaHei", 8))
-        self.chat_text.tag_config("speaker", foreground="#b45309", font=("Microsoft YaHei", 8))
 
     def _build_reminders(self) -> None:
         from reminder_panel import _build_reminders
@@ -371,195 +345,13 @@ class DxaApp:
         self.append("meta", "已清空当前对话。\n")
 
     # ------------------------------------------------------------------
-    # 登录 / 账号
-    # ------------------------------------------------------------------
-    def on_login(self, result: dict) -> None:
-        self.cfg["token"] = result.get("access_token", "")
-        self.cfg["refresh_token"] = result.get("refresh_token", "")
-        self.cfg["user"] = result.get("user") or {}
-        self.rebuild_api()
-        self.sync_profile()
-        store.remember_account(self.cfg)
-        self.save()
-        self.apply_local_prefs()
-        self.account_label.configure(text=self._account_text())
-        self.status_online.configure(text="● 在线 · 已连接", fg="#16a34a")
-        self.history.clear()
-        self.conversation_id = ""
-        name = (result.get("user") or {}).get("username", "")
-        self.append("meta", f"\n已登录：{name}\n")
-        if not self.cfg.get("setup_done"):
-            dialogs.open_setup(self)
-        self.check_health()
-        self._sync_media_dir()
-
-    PROFILE_KEYS = ("city", "city_code", "language", "voice", "wake_word",
-                    "hotkey", "dnd_start", "dnd_end", "child_mode")
-
-    def _sync_profile_background(self, notify: bool = False) -> None:
-        threading.Thread(target=self._sync_profile_safe, args=(notify,), daemon=True).start()
-
-    def _sync_profile_safe(self, notify: bool = False) -> None:
-        """后台双向同步：先上传本机待同步修改，再拉取服务端最新资料。"""
-        try:
-            if self.cfg.get("profile_dirty") and not self._push_pending_profile():
-                return
-            changed = self.sync_profile()
-        except Exception:  # noqa: BLE001 - 后台同步失败不影响使用
-            return
-        if changed:
-            self.post(self.apply_local_prefs)
-            self.post(self.save)
-            if notify:
-                self.post(lambda: self._announce_profile_sync(changed))
-        self._profile_synced_at = time.time()
-
-    def _apply_profile_fields(self, profile: dict) -> dict:
-        changed: dict = {}
-        for key in self.PROFILE_KEYS:
-            if key in profile and profile[key] is not None:
-                value = profile[key]
-                if self.cfg.get(key) != value:
-                    changed[key] = value
-                self.cfg[key] = value
-        if profile.get("common_places") is not None \
-                and profile["common_places"] != self.cfg.get("common_places"):
-            changed["common_places"] = profile["common_places"]
-            self.cfg["common_places"] = profile["common_places"]
-        return changed
-
-    def sync_profile(self) -> dict:
-        """拉取账号资料（城市含区县编码），返回发生变化的字段。"""
-        if not self.cfg.get("token"):
-            return {}
-        if self.cfg.get("profile_dirty") and not self._push_pending_profile():
-            # 本机有未上传的修改且暂时传不上去时，不能用服务端旧值覆盖
-            return {}
-        try:
-            profile = self.api.profile()
-        except Exception:  # noqa: BLE001 - 资料同步失败不影响使用
-            return {}
-        changed = self._apply_profile_fields(profile)
-        self.cfg["profile_dirty"] = False
-        self._profile_synced_at = time.time()
-        return changed
-
-    def pull_profile_quick(self, timeout: float = 4.0) -> bool:
-        """打开设置前同步拉一次资料，保证对话框显示服务端最新城市与偏好。"""
-        if not self.cfg.get("token"):
-            return False
-        if self.cfg.get("profile_dirty") and not self._push_pending_profile():
-            return False
-        try:
-            profile = self.api.profile(timeout=timeout)
-        except Exception:  # noqa: BLE001 - 离线时继续用本机缓存
-            return False
-        changed = self._apply_profile_fields(profile)
-        if changed:
-            self.cfg["profile_dirty"] = False
-            self.save()
-            self.apply_local_prefs()
-        return True
-
-    def _push_pending_profile(self) -> bool:
-        """把离线期间在本机改过的资料补传服务端。"""
-        if not self.cfg.get("token"):
-            return False
-        payload = {
-            "city": self.cfg.get("city", ""),
-            "city_code": self.cfg.get("city_code", ""),
-            "common_places": self.cfg.get("common_places") or [],
-            "language": self.cfg.get("language", "zh-CN"),
-            "voice": self.cfg.get("voice", "标准女声"),
-            "wake_word": self.cfg.get("wake_word", "小爱同学"),
-            "hotkey": self.cfg.get("hotkey", "Alt+V"),
-            "dnd_start": self.cfg.get("dnd_start", ""),
-            "dnd_end": self.cfg.get("dnd_end", ""),
-            "child_mode": bool(self.cfg.get("child_mode", False)),
-        }
-        try:
-            result = self.api.update_profile(**payload)
-        except Exception:  # noqa: BLE001
-            return False
-        self.cfg["city"] = result.get("city", payload["city"])
-        self.cfg["city_code"] = result.get("city_code", payload["city_code"])
-        self.cfg["profile_dirty"] = False
-        return True
-
-    def _announce_profile_sync(self, changed: dict) -> None:
-        if "city" in changed or "city_code" in changed:
-            city = self.cfg.get("city", "")
-            code = self.cfg.get("city_code", "")
-            self.status_city.configure(text=city)
-            self.append("meta", f"已同步服务端城市：{city}（{code}）\n")
-            self._set_status("城市已与服务端同步", "#16a34a")
-        elif changed:
-            self._set_status("偏好已与服务端同步", "#16a34a")
-
-    def on_account_switched(self, account: dict) -> None:
-        self.rebuild_api()
-        self.sync_profile()
-        self.apply_local_prefs()
-        self.account_label.configure(text=self._account_text())
-        self.history.clear()
-        self.conversation_id = ""
-        self.status_online.configure(text="● 在线 · 已连接", fg="#16a34a")
-        self.append("meta", f"\n已切换到账号：{account.get('username', '')}\n")
-        self.check_health()
-
-    def logout(self) -> None:
-        try:
-            self.api.logout()
-        except Exception:  # noqa: BLE001
-            pass
-        self.cfg["token"] = ""
-        self.cfg["refresh_token"] = ""
-        self.cfg["user"] = None
-        self.save()
-        self.account_label.configure(text=self._account_text())
-        self.status_online.configure(text="● 离线", fg="#dc2626")
-        self.append("meta", "已退出登录。\n")
-        dialogs.open_login(self)
-
-    # ------------------------------------------------------------------
     # 偏好
     # ------------------------------------------------------------------
-    def apply_profile(self, fields: dict) -> dict:
-        """保存资料：先落本机（离线可用），再上传服务端；失败标记待同步。"""
-        for key in ("city", "city_code", "common_places", "language", "voice",
-                    "wake_word", "hotkey", "dnd_start", "dnd_end", "topmost", "child_mode"):
-            if key in fields:
-                self.cfg[key] = fields[key]
-        self.cfg["profile_dirty"] = True
-        self.save()
-        try:
-            result = self.api.update_profile(**fields)
-        except ApiError:
-            self.apply_local_prefs()
-            raise
-        self.cfg.update({
-            "city": result.get("city", self.cfg.get("city")),
-            "city_code": result.get("city_code", self.cfg.get("city_code", "")),
-            "common_places": result.get("common_places", []),
-            "language": result.get("language", self.cfg.get("language")),
-            "voice": result.get("voice", self.cfg.get("voice")),
-            "topmost": result.get("topmost", self.cfg.get("topmost")),
-            "child_mode": result.get("child_mode", self.cfg.get("child_mode")),
-            "wake_word": result.get("wake_word", self.cfg.get("wake_word")),
-            "hotkey": result.get("hotkey", self.cfg.get("hotkey")),
-            "dnd_start": result.get("dnd_start", ""),
-            "dnd_end": result.get("dnd_end", ""),
-        })
-        self.cfg["profile_dirty"] = False
-        self.save()
-        self.apply_local_prefs()
-        return result
-
     def apply_local_prefs(self, initial: bool = False) -> None:
         self.root.attributes("-topmost", bool(self.cfg.get("topmost", True)))
         self.pin_btn.configure(bg="#eff6ff" if self.cfg.get("topmost") else "#f8fafc",
                                fg=ACCENT if self.cfg.get("topmost") else MUTED)
-        self.status_city.configure(text=self.cfg.get("city", "北京"))
+        self.status_city.configure(text=self.cfg.get("city") or "未设城市")
         if store.in_dnd(self.cfg):
             self.status_dnd.configure(text="免打扰")
         else:
@@ -567,11 +359,11 @@ class DxaApp:
         if not initial:
             self._bind_hotkeys()
             self._sync_media_dir()
-        if self.cfg.get("wake_enabled") and hasattr(self, "_selected_device"):
+        if self.cfg.get("wake_enabled"):
             self._start_wake_loop()
         else:
             self._stop_wake_loop()
-        self.account_label.configure(text=self._account_text())
+        self.model_label.configure(text=self._model_text())
 
     def toggle_topmost(self) -> None:
         self.cfg["topmost"] = not bool(self.cfg.get("topmost", True))
@@ -585,7 +377,7 @@ class DxaApp:
             self.media_label.configure(
                 text=f"音乐库：{len(files)} 首" if files else "音乐目录为空（支持 wav/mp3）")
         else:
-            self.media_label.configure(text="未选择音乐目录（可在设置中指定）")
+            self.media_label.configure(text="未指定音乐目录（设置 → 界面里可选）")
 
     # ------------------------------------------------------------------
     # 语音输入
@@ -653,7 +445,6 @@ class DxaApp:
         self.post(finish)
 
     def _recognize_worker(self, wav: bytes) -> None:
-        speaker = self._identify_speaker(wav)
         try:
             result = self.api.recognize(wav)
             text = (result.get("text") or "").strip()
@@ -671,19 +462,7 @@ class DxaApp:
             self.post(self._resume_wake)
             self.post(lambda: self._set_status("没有识别到内容", "#d97706"))
             return
-        self.post(lambda: self._ask(text, speaker))
-
-    def _identify_speaker(self, wav: bytes) -> str:
-        profiles = self.cfg.get("voiceprints") or []
-        if not profiles:
-            return ""
-        vector = audio.voiceprint_vector(wav)
-        best_name, best_score = "", 0.0
-        for profile in profiles:
-            score = audio.cosine(vector, profile.get("vector") or [])
-            if score > best_score:
-                best_name, best_score = profile.get("name", ""), score
-        return best_name if best_score >= 0.985 else ""
+        self.post(lambda: self._ask(text))
 
     def send_text(self) -> None:
         text = self.entry.get().strip()
@@ -696,19 +475,18 @@ class DxaApp:
     # ------------------------------------------------------------------
     # 问答
     # ------------------------------------------------------------------
-    def _ask(self, text: str, speaker: str = "") -> None:
+    def _ask(self, text: str) -> None:
         self.suggest_row.pack_forget()
-        prefix = f"我{f'（{speaker}）' if speaker else ''}：{text}\n"
-        self.append("user", prefix)
+        self.append("user", f"我：{text}\n")
         self._set_status("正在思考…")
         self._wake_paused = True
         self._wake_pause_until = time.time() + 60
-        threading.Thread(target=self._ask_worker, args=(text, speaker), daemon=True).start()
+        threading.Thread(target=self._ask_worker, args=(text,), daemon=True).start()
 
-    def _ask_worker(self, text: str, speaker: str) -> None:
+    def _ask_worker(self, text: str) -> None:
         try:
             result = self.api.ask(text, conversation_id=self.conversation_id,
-                                  history=self.history[-6:], speaker=speaker)
+                                  history=self.history[-6:])
         except ApiError as exc:
             # 注意：except ... as exc 在代码块结束时会删掉 exc，延迟回调里再引用会
             # 抛 NameError 并被 UI 队列吞掉，界面就永远停在“正在思考…”。
@@ -730,15 +508,12 @@ class DxaApp:
         intent = result.get("intent", "qa")
         tag = INTENT_LABEL.get(intent, intent)
         latency = result.get("latency_ms", 0)
-        speaker = result.get("speaker") or ""
         self.append("ai", f"DXA：{answer}\n")
         extra = f"  [{tag} · {latency}ms]"
         children = result.get("suggestions") or []
         if children:
             extra += "  可继续问：" + " / ".join(children[:2])
         self.append("intent", extra + "\n")
-        if speaker:
-            self.append("speaker", f"  声纹识别：{speaker}\n")
 
         self.history.extend([
             {"role": "user", "content": text},
@@ -757,17 +532,12 @@ class DxaApp:
 
         if result.get("suggestions"):
             self._render_suggestions(result["suggestions"])
-        if self.cfg.get("child_mode") and result.get("result", {}).get("blocked"):
-            self._set_status("儿童模式已拦截不适宜内容", "#d97706")
 
         if self.cfg.get("tts_enabled", True):
             self.speak(answer)
         self._resume_wake()
 
     def _on_ask_error(self, text: str, exc: ApiError) -> None:
-        if exc.status == 401:
-            self._on_auth_expired()
-            return
         answer = self._offline_answer(text, exc)
         self.append("ai", f"DXA：{answer}\n")
         self._resume_wake()
@@ -779,40 +549,11 @@ class DxaApp:
             dialogs.open_settings(self)
 
     def _on_voice_error(self, message: str, status: int) -> None:
-        if status == 401:
-            self._resume_wake()
-            self._on_auth_expired()
-            return
         self._set_status(f"识别失败：{message}", "#d97706")
         messagebox.showwarning(
             "语音识别不可用",
             f"{message}\n\n单机版需要在本机安装 faster-whisper 才能语音输入；"
             "当前可直接输入文字，或在设置里检查识别模型。")
-
-    def _on_auth_expired(self) -> None:
-        """登录态失效（401）：清掉本地会话并引导重新登录，而不是伪装成离线。
-
-        只在 10 秒内提示一次，避免多个并发请求同时 401 时弹出一堆对话框。
-        """
-        now = time.time()
-        if now - getattr(self, "_auth_prompt_at", 0.0) < 10:
-            return
-        self._auth_prompt_at = now
-        self.cfg["token"] = ""
-        self.cfg["refresh_token"] = ""
-        self.cfg["user"] = None
-        self.rebuild_api()
-        self.save()
-        self.account_label.configure(text=self._account_text())
-        self.status_online.configure(text="● 未登录 · 登录已过期", fg="#dc2626")
-        self._set_status("登录已过期，请重新登录", "#dc2626")
-        self.append("meta", "登录状态已过期（或在别处退出了登录），请重新登录后再试。\n")
-        self._resume_wake()
-        messagebox.showinfo(
-            "需要重新登录",
-            "登录状态已失效，请重新登录。\n\n"
-            "若密码输错或账号被退出，同样会看到这条提示。")
-        dialogs.open_login(self)
 
     def _offline_answer(self, text: str, exc: ApiError) -> str:
         """本机没配好模型时的兜底：至少把时间这类确定性信息答出来。"""
@@ -850,7 +591,7 @@ class DxaApp:
             self._speak_done.set()
             return
         if self.tts_ready is False:
-            self._set_status("服务端未配置 TTS，本轮仅显示文字", "#d97706")
+            self._set_status("本机语音合成不可用，本轮仅显示文字", "#d97706")
             self._speak_done.set()
             return
         if not hasattr(self, "_tts_player"):
@@ -997,7 +738,7 @@ class DxaApp:
                 info = self.api.health()
             except ApiError:
                 self.post(lambda: self.status_online.configure(
-                    text="● 离线 · 本地降级", fg="#d97706"))
+                    text="● 本地数据层异常", fg="#dc2626"))
                 return
             version = info.get("version", "")
             self.post(lambda: self.status_online.configure(
@@ -1006,21 +747,14 @@ class DxaApp:
                 caps = self.api.capabilities()
                 self.caps = caps
                 self.tts_ready = bool(caps.get("tts"))
-            except ApiError as exc:
-                if exc.status == 401:
-                    # 开着的令牌已失效：立刻引导重新登录，别让用户以为服务端挂了
-                    self.post(self._on_auth_expired)
-            except Exception:  # noqa: BLE001
+            except Exception:  # noqa: BLE001 - 能力探测失败不影响聊天
                 pass
 
         threading.Thread(target=worker, daemon=True).start()
 
     def _poll_health(self) -> None:
-        if self.cfg.get("token"):
-            self.check_health()
-            # 每分钟与服务端对齐一次资料：网页端改城市后无需重启客户端即可生效
-            if time.time() - self._profile_synced_at > 50:
-                self._sync_profile_background(notify=True)
+        """每 60 秒刷新一次在线标记：单机版只看本地数据层是否可用。"""
+        self.check_health()
         self.root.after(60_000, self._poll_health)
 
     # ------------------------------------------------------------------
@@ -1070,7 +804,7 @@ class DxaApp:
         旧实现每轮都开/关一次设备（约 1200 次/小时），会让内核态音频驱动
         长期处于过渡态；常驻单流把开关次数降到个位数级别。
         """
-        if not self.cfg.get("wake_enabled") or not self.cfg.get("token"):
+        if not self.cfg.get("wake_enabled"):
             return
         if not self.wake_listener.available or self.wake_listener.active:
             return
@@ -1085,14 +819,14 @@ class DxaApp:
 
     def _on_wake_chunk(self, pcm: bytes, rate: int) -> None:
         """唤醒采样块回调（在采样线程里）：静音与自播片段一律不上传。"""
-        if not self.cfg.get("wake_enabled") or not self.cfg.get("token"):
+        if not self.cfg.get("wake_enabled"):
             return
         if self.listening or self.speaking:
             return  # 自己在说话/播报时丢掉，避免把自己的回声当成唤醒词
         if self._wake_paused and time.time() < self._wake_pause_until:
             return
         if not self.wake_energy.accept(pcm):
-            return  # 静音/稳态噪声直接丢，省流量也省服务端算力
+            return  # 静音/稳态噪声直接丢，别让识别器白跑
         wav = audio.wav_from_pcm(pcm, rate)
         if self.cfg.get("wake_local_gate", True):
             # False=本地判定无需上传；None=无本地模型，回退云端检测
