@@ -27,7 +27,8 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -r server/requirements.txt pytest
+          # 单机版测试不依赖界面与录音库：tkinter 用替身，sounddevice 有导入保护
+          python -m pip install pytest
 
       - name: Run tests
         run: python -m pytest tests -q
@@ -53,4 +54,4 @@ jobs:
       - name: Install client dependencies
         run: python -m pip install -r client/requirements.txt
       - name: Import client modules
-        run: python -c "import sys; sys.path.insert(0, 'client'); import version, store, audio, wake, api, device_panel, reminder_panel, dxa_client; print('client ok', version.APP_VERSION)"
+        run: python -c "import sys; sys.path[:0] = ['.', 'client']; import dxa_client, version, store, audio, wake, api, local_api, reminder_panel, core.engine, core.skills; print('client ok', version.APP_VERSION)"

@@ -1,8 +1,0 @@
-cryptography>=42,<200  # 第三方凭证 AES-GCM 认证加密
-fastapi>=0.110,<1.0
-uvicorn[standard]>=0.27,<1.0
-pydantic>=1.10,<3.0
-python-multipart>=0.0.9
-tzdata>=2024.1  # 精简镜像缺少系统时区库时使用
-edge-tts>=7.3.1  # 免费 TTS 兜底（无需 Key，需能访问微软语音服务）
-httpx>=0.24,<1.0  # 测试用 TestClient

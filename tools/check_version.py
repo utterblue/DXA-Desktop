@@ -13,13 +13,9 @@ if str(ROOT) not in sys.path:
 from version import APP_VERSION  # noqa: E402
 
 TARGETS = [
-    "docker-compose.yml",
-    "docker-compose.build.yml",
-    "deploy/fnos/docker-compose.yml",
     "README.md",
-    "docs/API.md",
-    "docs/DEPLOYMENT.md",
     "docs/CHANGELOG.md",
+    "docs/ARCHITECTURE.md",
 ]
 
 

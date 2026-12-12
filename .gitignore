@@ -5,7 +5,6 @@ __pycache__/
 .venv-client/
 venv/
 .env
-server/data/
 *.pem
 *.key
 *.crt
@@ -19,8 +18,8 @@ Thumbs.db
 build/
 dist/
 *.spec
-# 客户端打包配置需要入库，供其他机器/CI 复现构建
-!DXA-Client.spec
+# 打包配置需要入库，供其他机器/CI 复现构建
+!DXA-Desktop.spec
 # 本机签名证书由 tools/sign_local.ps1 自动生成，不入库
 tools/dxa-local-signer.cer
 

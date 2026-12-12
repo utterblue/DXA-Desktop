@@ -111,37 +111,6 @@ class _FakeApp:
         self.events.append(("answer", text))
 
 
-def test_device_panel_refresh_fills_tree() -> None:
-    """设备页空白：refresh_devices 里漏了 threading 导入，线程起不来。"""
-    _install_tk_stub()
-    import device_panel
-
-    items = [{
-        "id": "ha:light.living_room", "name": "客厅主灯", "room": "客厅",
-        "type": "light", "state": {"on": True, "brightness": 80},
-        "online": True, "source": "ha", "capabilities": ["on_off", "brightness"],
-    }]
-    app = _FakeApp(_FakeApi(items=items))
-    device_panel.refresh_devices(app)
-
-    deadline = time.time() + 3
-    while time.time() < deadline and not app.filled:
-        time.sleep(0.02)
-    assert app.filled == [items]
-    assert app.local_devices["ha:light.living_room"]["name"] == "客厅主灯"
-
-
-def test_device_panel_auth_error_prompts_login() -> None:
-    _install_tk_stub()
-    import device_panel
-    from api import ApiError
-
-    app = _FakeApp(_FakeApi(error=ApiError("访问令牌已被吊销，请重新登录", 401)))
-    device_panel.refresh_devices(app)
-
-    assert "auth_expired" in app.events
-
-
 def test_ask_worker_reports_error_instead_of_silence() -> None:
     """except ... as exc 的变量在块结束会被删除，延迟回调里引用会 NameError。
 
@@ -159,11 +128,12 @@ def test_ask_worker_reports_error_instead_of_silence() -> None:
     assert app.events[-1] == ("ask_error", "现在几点", 401)
 
 
-def test_menu_has_single_account_entry() -> None:
-    """菜单里“登录与账号”和“退出登录 / 切换账号”重复，只保留后者。"""
+def test_menu_has_no_account_or_device_entries() -> None:
+    """单机版没有账号体系与设备控制，菜单里不该留下这些入口（1.6.x 的经验：重复入口很容易复发）。"""
     source = (CLIENT / "dxa_client.py").read_text(encoding="utf-8")
-    assert "登录与账号" not in source
-    assert "退出登录 / 切换账号" in source
+    for gone in ("登录与账号", "退出登录 / 切换账号", "设备授权", "打开 Web 控制台", "场景联动"):
+        assert gone not in source, f"单机版菜单不应再出现「{gone}」"
+    assert "提醒与备忘" in source and "自定义技能" in source
 
 
 def test_ui_queue_does_not_swallow_errors() -> None:

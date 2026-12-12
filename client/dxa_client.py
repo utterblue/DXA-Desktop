@@ -36,7 +36,8 @@ import hotkeys  # noqa: E402
 import media  # noqa: E402
 import store  # noqa: E402
 import wake  # noqa: E402
-from api import ApiClient, ApiError  # noqa: E402
+from api import ApiError  # noqa: E402
+from local_api import LocalApi  # noqa: E402
 
 try:
     import keyboard  # type: ignore
@@ -81,16 +82,14 @@ class DxaApp:
     def __init__(self, root: Tk):
         self.root = root
         self.cfg = store.load_config()
-        self.api = ApiClient(self.cfg.get("server", store.DEFAULT_SERVER),
-                             self.cfg.get("token", ""), self.cfg.get("refresh_token", ""),
-                             on_credentials=self._store_tokens)
+        # 单机版：没有服务端，数据直接落到本机 core（SQLite + 本地模型）
+        self.api = LocalApi()
         self.recorder = audio.Recorder()
         # 唤醒采样用常驻单流：整机只开一次麦克风，避免每 3 秒开关设备
         self.wake_listener = audio.WakeListener()
         self.wake_energy = audio.EnergyGate()  # 自适应能量门控，稳态噪声不上传
         self.wake_gate = wake.LocalWakeGate()
         self.media = media.MediaPlayer(self.cfg.get("volume", 60), on_change=self._on_media_change)
-        self.local_devices: dict[str, dict] = dict(store.cached_device_map(self.cfg))
         self.history: list[dict] = []
         self.conversation_id = self.cfg.get("conversation_id", "")
         self.last_answer = ""
@@ -130,6 +129,10 @@ class DxaApp:
         self.apply_local_prefs(initial=True)
 
         self.recorder.set_level_callback(self._on_level)
+        if not self.cfg.get("token"):
+            # 单机版没有账号，首次运行直接把本机标记为“已登录”，不再弹登录窗口
+            self.cfg["token"] = "local"
+            store.save_config(self.cfg)
         if self.cfg.get("token"):
             self.check_health()
             # 启动、联网后就与服务端资料对齐（城市/区县编码），网页端改过城市也能同步回本机
@@ -154,9 +157,8 @@ class DxaApp:
         store.update_active_account(self.cfg)
 
     def rebuild_api(self) -> None:
-        self.api = ApiClient(self.cfg.get("server", store.DEFAULT_SERVER),
-                             self.cfg.get("token", ""), self.cfg.get("refresh_token", ""),
-                             on_credentials=self._store_tokens)
+        """设置改动后重建本地数据层（模型地址、语音引擎换新实例）。"""
+        self.api.apply_settings()
 
     def _set_status(self, text: str, color: str = MUTED) -> None:
         self.status_hint.configure(text=text, fg=color)
@@ -202,13 +204,10 @@ class DxaApp:
         self.tab_chat = Button(title, text="对话", relief="flat", bg="#eff6ff", fg=ACCENT,
                                font=("Microsoft YaHei", 10, "bold"), cursor="hand2",
                                command=lambda: self.switch_tab("chat"))
-        self.tab_dev = Button(title, text="设备", relief="flat", bg="#f8fafc", fg=MUTED,
-                              font=("Microsoft YaHei", 10), cursor="hand2",
-                              command=lambda: self.switch_tab("devices"))
         self.tab_rem = Button(title, text="提醒", relief="flat", bg="#f8fafc", fg=MUTED,
                               font=("Microsoft YaHei", 10), cursor="hand2",
                               command=lambda: self.switch_tab("reminders"))
-        for tab in (self.tab_chat, self.tab_dev, self.tab_rem):
+        for tab in (self.tab_chat, self.tab_rem):
             tab.pack(side=LEFT, padx=2, pady=6)
         self.tab_chat.pack_configure(padx=(26, 2))
 
@@ -243,15 +242,14 @@ class DxaApp:
                command=self.show_more).pack(side=RIGHT, padx=6)
 
         self._build_chat()
-        self._build_devices()
         self._build_reminders()
         self._build_menu()
         self.switch_tab("chat")
 
     def _account_text(self) -> str:
-        user = self.cfg.get("user") or {}
-        name = user.get("username") or "未登录"
-        return f"👤 {name}"
+        """单机版没有账号，这里显示当前用的模型，一眼能看出接的是哪个。"""
+        model = str(self.api.settings.get("llm_model") or "未设置模型")
+        return f"模型 {model}"
 
     def _build_chat(self) -> None:
         self.chat_view = Frame(self.body, bg=CARD)
@@ -317,9 +315,6 @@ class DxaApp:
         self.chat_text.tag_config("intent", foreground="#059669", font=("Microsoft YaHei", 8))
         self.chat_text.tag_config("speaker", foreground="#b45309", font=("Microsoft YaHei", 8))
 
-    def _build_devices(self) -> None:
-        from device_panel import _build_devices
-        return _build_devices(self)
     def _build_reminders(self) -> None:
         from reminder_panel import _build_reminders
         return _build_reminders(self)
@@ -328,9 +323,6 @@ class DxaApp:
         self.menu.add_command(label="对话 / 历史", command=lambda: dialogs.open_history(self))
         self.menu.add_command(label="自定义技能", command=lambda: dialogs.open_skills(self))
         self.menu.add_command(label="提醒与备忘", command=lambda: dialogs.open_reminders(self))
-        self.menu.add_command(label="场景联动", command=lambda: dialogs.open_scenes(self))
-        self.menu.add_command(label="设备授权", command=self.open_authorize)
-        self.menu.add_command(label="打开 Web 控制台", command=self.open_web_console)
         self.menu.add_separator()
         self.menu.add_command(label="设置", command=lambda: dialogs.open_settings(self))
         self.menu.add_command(label="清空当前对话", command=self.clear_chat)
@@ -338,8 +330,6 @@ class DxaApp:
         self.menu.add_command(label="上一回答：有帮助", command=lambda: self.feedback(True))
         self.menu.add_command(label="上一回答：没帮助", command=lambda: self.feedback(False))
         self.menu.add_separator()
-        self.menu.add_command(label="退出登录 / 切换账号", command=self.logout)
-        self._menu_account_index = self.menu.index("end")
         self.menu.add_command(label="隐藏到系统托盘", command=self.hide_to_tray)
         self.menu.add_command(label="退出 DXA", command=self.quit_app)
 
@@ -347,30 +337,19 @@ class DxaApp:
     # 页签与状态栏
     # ------------------------------------------------------------------
     def switch_tab(self, name: str) -> None:
-        for view in (self.chat_view, self.dev_view, self.rem_view):
+        for view in (self.chat_view, self.rem_view):
             view.pack_forget()
-        target = {"chat": self.chat_view, "devices": self.dev_view,
-                  "reminders": self.rem_view}[name]
+        target = {"chat": self.chat_view, "reminders": self.rem_view}[name]
         target.pack(fill=BOTH, expand=True)
-        for tab, key in ((self.tab_chat, "chat"), (self.tab_dev, "devices"),
-                         (self.tab_rem, "reminders")):
+        for tab, key in ((self.tab_chat, "chat"), (self.tab_rem, "reminders")):
             active = key == name
             tab.configure(bg="#eff6ff" if active else "#f8fafc",
                           fg=ACCENT if active else MUTED)
-        if name == "devices":
-            self.refresh_devices()
-        elif name == "reminders":
+        if name == "reminders":
             self.refresh_reminders()
 
     def show_more(self) -> None:
-        # 未登录时同一入口改为“登录 / 注册”，避免菜单里出现两个账号入口。
-        logged_in = bool(self.cfg.get("token"))
-        try:
-            self.menu.entryconfigure(
-                getattr(self, "_menu_account_index", 0),
-                label="退出登录 / 切换账号" if logged_in else "登录 / 注册")
-        except Exception:  # noqa: BLE001
-            pass
+        # 单机版没有账号入口，菜单只做弹出，不再改写登录/退出那一项
         try:
             self.menu.tk_popup(self.root.winfo_pointerx(), self.root.winfo_pointery())
         finally:
@@ -411,7 +390,6 @@ class DxaApp:
         self.append("meta", f"\n已登录：{name}\n")
         if not self.cfg.get("setup_done"):
             dialogs.open_setup(self)
-        self.refresh_devices()
         self.check_health()
         self._sync_media_dir()
 
@@ -527,7 +505,6 @@ class DxaApp:
         self.conversation_id = ""
         self.status_online.configure(text="● 在线 · 已连接", fg="#16a34a")
         self.append("meta", f"\n已切换到账号：{account.get('username', '')}\n")
-        self.refresh_devices()
         self.check_health()
 
     def logout(self) -> None:
@@ -770,8 +747,6 @@ class DxaApp:
         self.history = self.history[-20:]
         self._set_status("就绪")
 
-        for action in result.get("actions") or []:
-            self._apply_action(action)
         media_action = result.get("media_action")
         if media_action:
             self._run_media_action(media_action)
@@ -794,13 +769,13 @@ class DxaApp:
             self._on_auth_expired()
             return
         answer = self._offline_answer(text, exc)
-        self.append("ai", f"DXA（离线降级）：{answer}\n")
+        self.append("ai", f"DXA：{answer}\n")
         self._resume_wake()
-        self._set_status("服务端不可用，已本地降级", "#d97706")
-        settings = messagebox.askyesno(
-            "服务端不可用",
-            f"{exc}\n\n是否打开设置修改服务端地址？（离线期间仍支持时间查询与缓存设备控制）")
-        if settings:
+        self._set_status("本机回答失败", "#d97706")
+        fix = messagebox.askyesno(
+            "回答失败",
+            f"{exc}\n\n是否打开设置检查模型地址与模型名？")
+        if fix:
             dialogs.open_settings(self)
 
     def _on_voice_error(self, message: str, status: int) -> None:
@@ -811,8 +786,8 @@ class DxaApp:
         self._set_status(f"识别失败：{message}", "#d97706")
         messagebox.showwarning(
             "语音识别不可用",
-            f"{message}\n\n服务端配置好语音识别接口后即可使用语音输入；"
-            "当前可直接输入文字。")
+            f"{message}\n\n单机版需要在本机安装 faster-whisper 才能语音输入；"
+            "当前可直接输入文字，或在设置里检查识别模型。")
 
     def _on_auth_expired(self) -> None:
         """登录态失效（401）：清掉本地会话并引导重新登录，而不是伪装成离线。
@@ -840,34 +815,10 @@ class DxaApp:
         dialogs.open_login(self)
 
     def _offline_answer(self, text: str, exc: ApiError) -> str:
+        """本机没配好模型时的兜底：至少把时间这类确定性信息答出来。"""
         if any(key in text for key in ("时间", "几点", "日期", "星期")):
             return datetime.now().strftime("%Y-%m-%d %H:%M") + "（本地时间）"
-        if any(key in text for key in ("打开", "关闭", "调到", "空调", "灯")):
-            device_id = "ac-living" if "空调" in text else "light-living"
-            device = self.local_devices.setdefault(
-                device_id, {"name": device_id, "room": "", "on": False, "state": {}})
-            device["on"] = "关闭" not in text
-            self.refresh_device_tree_offline()
-            return f"已执行本地缓存设备指令（离线）：{device.get('name', device_id)}"
-        return f"服务端不可用：{exc}。离线仅支持时间查询与已缓存设备控制。"
-
-    def _apply_action(self, action: dict) -> None:
-        device_id = action.get("device_id")
-        if not device_id:
-            return
-        act = action.get("action", "on")
-        value = action.get("value")
-        try:
-            self.api.control(device_id, act, value)
-            self.api.report(device_id, act, "success", f"客户端执行 {act}")
-        except ApiError:
-            pass
-        device = self.local_devices.setdefault(device_id, {"name": device_id, "state": {}})
-        device["on"] = act in ("on", "open", "打开", "set", "调")
-        if isinstance(value, int):
-            if "temperature" in (device.get("state") or {}):
-                device["state"]["temperature"] = value
-        self.refresh_device_tree_offline()
+        return f"这一句没能答上来：{exc}"
 
     def _render_suggestions(self, items: list[str]) -> None:
         for widget in self.suggest_row.winfo_children():
@@ -969,92 +920,6 @@ class DxaApp:
         self.speak(self.last_answer)
 
     # ------------------------------------------------------------------
-    # 设备
-    # ------------------------------------------------------------------
-    def refresh_devices(self) -> None:
-        from device_panel import refresh_devices
-        return refresh_devices(self)
-    def refresh_device_tree_offline(self) -> None:
-        from device_panel import refresh_device_tree_offline
-        return refresh_device_tree_offline(self)
-    def _fill_device_tree(self, items: list[dict]) -> None:
-        from device_panel import _fill_device_tree
-        return _fill_device_tree(self, items)
-    def on_device_select(self, _event=None) -> None:
-        from device_panel import on_device_select
-        return on_device_select(self, _event)
-    def toggle_selected(self) -> None:
-        from device_panel import toggle_selected
-        return toggle_selected(self)
-    def toggle_device(self, _event=None) -> None:
-        from device_panel import toggle_device
-        return toggle_device(self, _event)
-    def set_brightness(self, value) -> None:
-        from device_panel import set_brightness
-        return set_brightness(self, value)
-    def step_temperature(self, delta: int) -> None:
-        from device_panel import step_temperature
-        return step_temperature(self, delta)
-    def on_mode_change(self, _event=None) -> None:
-        from device_panel import on_mode_change
-        return on_mode_change(self, _event)
-    def _send_control(self, device_id: str, action: str, value=None) -> None:
-        from device_panel import _send_control
-        return _send_control(self, device_id, action, value)
-    def open_web_console(self) -> None:
-        """在浏览器打开服务端 Web 控制台，便于在电脑上改配置。"""
-        base = str(self.cfg.get("server") or store.DEFAULT_SERVER).rstrip("/")
-        try:
-            webbrowser.open(base + "/")
-        except Exception as exc:  # noqa: BLE001
-            messagebox.showerror("打开失败", f"无法打开浏览器：{exc}")
-
-    def open_authorize(self) -> None:
-        if not self.cfg.get("token"):
-            messagebox.showinfo("提示", "请先登录")
-            return
-        win = Toplevel(self.root)
-        win.title("设备授权")
-        win.configure(bg=CARD)
-        win.transient(self.root)
-        win.geometry("420x300+%d+%d" % (self.root.winfo_rootx() + 120, self.root.winfo_rooty() + 100))
-        Label(win, text="小米账号扫码授权", bg=CARD, fg="#111827",
-              font=("Microsoft YaHei", 12, "bold")).pack(anchor="w", padx=20, pady=(18, 4))
-        info = Label(win, text="正在获取授权码…", bg=CARD, fg=MUTED,
-                     font=("Microsoft YaHei", 9), wraplength=370, justify="left")
-        info.pack(anchor="w", padx=20)
-        code_var = StringVar(value="")
-        Label(win, textvariable=code_var, bg=CARD, fg=ACCENT,
-              font=("Consolas", 20, "bold")).pack(pady=14)
-        status = Label(win, text="", bg=CARD, fg=MUTED, font=("Microsoft YaHei", 9))
-        status.pack()
-
-        def authorize() -> None:
-            code = code_var.get().strip()
-            if not code:
-                return
-            try:
-                result = self.api.device_auth(code)
-            except ApiError as exc:
-                status.configure(text=f"授权失败：{exc}", fg="#dc2626")
-                return
-            status.configure(text=f"授权成功，已绑定 {len(result.get('devices', []))} 个设备", fg="#16a34a")
-            self.refresh_devices()
-
-        def fetch() -> None:
-            try:
-                session = self.api.device_qr()
-            except ApiError as exc:
-                info.configure(text=f"获取授权码失败：{exc}")
-                return
-            code_var.set(session.get("code", ""))
-            info.configure(text=session.get("instruction", ""))
-
-        Button(win, text="完成授权", bg=ACCENT, fg="white", relief="flat", cursor="hand2",
-               font=("Microsoft YaHei", 9, "bold"), command=authorize).pack(pady=(4, 8), ipadx=10)
-        fetch()
-
-    # ------------------------------------------------------------------
     # 提醒
     # ------------------------------------------------------------------
     def refresh_reminders(self) -> None:
@@ -1136,7 +1001,7 @@ class DxaApp:
                 return
             version = info.get("version", "")
             self.post(lambda: self.status_online.configure(
-                text=f"● 在线 · v{version}", fg="#16a34a"))
+                text=f"● 本地运行 · v{version}", fg="#16a34a"))
             try:
                 caps = self.api.capabilities()
                 self.caps = caps

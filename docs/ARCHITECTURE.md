@@ -1,0 +1,94 @@
+# 架构说明（v2.0.0 单机版）
+
+## 一句话
+
+一个 Python 进程：Tkinter 界面在主线，推理与识别在工作线程，数据在本地 SQLite，
+模型走 HTTP 调本机运行时。没有第二个进程，没有服务端，没有数据库服务器。
+
+```
+┌──────────────────────── DXA-Desktop.exe ────────────────────────┐
+│  UI 线程（Tkinter）                                             │
+│    主窗口 / 对话区 / 提醒页 / 托盘 / 全局快捷键                   │
+│        │ post(callback)          ▲ 事件队列（40ms 轮询）          │
+│        ▼                         │                              │
+│  工作线程                         │                              │
+│    录音（sounddevice 回调）        │                              │
+│    常驻唤醒（单流 + 能量门控）      │                              │
+│    问答（skills → engine → LLM）  │                              │
+│    识别（faster-whisper）         │                              │
+│    合成与播放（Edge / SAPI）       │                              │
+└───────────┬────────────────────────────────────────────────────┘
+            │
+   ┌────────▼─────────┐   HTTP    ┌──────────────────────┐
+   │ core（本地内核）  │ ────────► │ Ollama / LM Studio   │
+   │ settings / db    │           │ （127.0.0.1:11434）   │
+   │ skills / engine  │           └──────────────────────┘
+   │ asr / tts / llm  │
+   └────────┬─────────┘
+            ▼
+   %USERPROFILE%\.dxa-desktop\
+       settings.json（API Key 经 DPAPI 加密）
+       dxa.db（对话 / 提醒 / 备忘 / 自定义技能）
+       models\（faster-whisper 缓存）
+```
+
+## 分层与职责
+
+| 层 | 目录 | 负责 | 不负责 |
+|---|---|---|---|
+| 界面 | `client/` | 窗口、按钮、状态栏、托盘、录音与播放入口 | 业务判断、数据存取 |
+| 数据访问 | `client/local_api.py` | 把界面的“接口调用”翻译成本地函数调用 | 任何 IO 细节 |
+| 内核 | `core/` | 配置、SQLite、技能路由、模型与语音调用 | 任何 UI |
+| 运行时 | 外部 | Ollama 等模型服务 | 与本程序同生命周期 |
+
+`local_api.py` 是关键设计：它的方法名、返回字段完全沿用 1.6 系列的
+`ApiClient`（`ask` / `recognize` / `reminders` / `history` …），因此界面层不需要知道
+“后面是不是 HTTP”。这也是这次改造能在一轮里跑通的原因——先让空壳桩跑通所有调用点，
+再逐个填实现，而不是边改界面边改数据层。
+
+## 一次问答的完整路径
+
+1. 用户按 `Alt+V` 或点麦克风 → `Recorder` 打开设备、VAD 判定说完 → 得到 WAV。
+2. 工作线程调 `LocalApi.recognize()` → `core.asr` 用 faster-whisper 出文字。
+3. `_ask()` 把文字写进对话区，抛给工作线程。
+4. `core.engine.ask()` 依次尝试：
+   - 自定义技能（用户在「自定义技能」里配的问答，命中即答）；
+   - 内置技能（时间、日期、设提醒、记备忘、查看待办）——确定性，不走模型；
+   - 大模型（system prompt 带当前时间、城市、待办摘要 + 最近 8 轮上下文）。
+5. 结果写 `dxa.db`，返回 `text / intent / latency_ms / conversation_id`。
+6. 界面显示，`speak()` 取 `/api/v1/voice/stream`（本地实现返回 `local-tts://`）→
+   `download()` 触发 `core.tts` 合成 → `AudioPlayer` 播放。
+
+## 线程与卡死防护
+
+- Tkinter 只在主线程操作；工作线程一律 `post(callback)` 投递，队列每 40ms 排空一次。
+- `except ... as exc` 块结束时 `exc` 会被删除，延迟回调里再引用会抛 `NameError` 并被队列吞掉
+  （1.6 系列早期版本里“点了没反应”就是这么来的）。现在错误先复制成局部变量再投递，队列回调异常会打印
+  traceback 并把状态栏改成可读提示。
+- 推理、识别、合成都在工作线程，主线程不阻塞，界面不会假死。
+
+## 麦克风策略
+
+- 唤醒用**常驻单流**（`audio.WakeListener`）：一次打开，连续切 3 秒块，累计打开次数长期为 1。
+- **能量门控**（`audio.EnergyGate`）按环境底噪自适应设阈值，稳态噪声与静音不送识别。
+- 锁屏 / 安全桌面 / 设备长时间无数据时主动释放麦克风，恢复后自动重开。
+
+## 数据模型
+
+```sql
+messages(id, conversation_id, role, content, intent, latency_ms, status, created_at)
+reminders(id, text, kind, due_at, status, created_at)
+memos(id, content, done, created_at, done_at)
+skills(id, question, answer, enabled, created_at)
+```
+
+单用户、无权限表：`users` / `sessions` / `user_device_acl` 在单机场景里没有意义，
+删掉后建表逻辑从 380 行降到约 40 行。
+
+## 刻意不做的事
+
+- **不做内置推理引擎**：打包 llama.cpp 会让 exe 膨胀 300MB 以上，还要处理 CUDA 与显存不足；
+  交给用户自己的 Ollama，换模型只要改一个名字。
+- **不做账号体系**：本机只有一个使用者，“我是谁”由 Windows 账户回答。
+- **不做设备控制**：Home Assistant 那一半（实体同步、ACL 分配、局域网指令）整体移除，
+  这也是本次精简中删掉代码最多的部分。

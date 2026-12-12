@@ -7,11 +7,11 @@
 
 它会自动完成：
   1. 用 PyInstaller 重新打包 client（可 --skip-build 复用现成 exe）
-  2. 生成 output/release/DXA-Windows-Client-v<版本>.zip
+  2. 生成 output/release/DXA-Desktop-v<版本>.zip
   3. git add -A / commit（可 --no-commit 跳过）
   4. 打标签 v<版本> 并推送 main 与标签（可 --no-push 跳过）
   5. 创建（或更新）GitHub Release，并把 zip 作为资产上传（同名资产自动覆盖）
-  6. 同时把 docker-compose.yml 作为资产上传，便于离线取用
+  6. 把 zip 上传为 GitHub Release 资产
 
 GitHub 令牌来源：环境变量 GITHUB_TOKEN / GH_TOKEN，缺省时读取本机 git 凭据
 （git credential fill，Windows 凭据管理器里已保存过 push 密码即可）。
@@ -41,7 +41,7 @@ README_TEMPLATE = """DXA Windows 客户端 v{version}
 ================================
 
 1. 解压到固定目录，例如 C:\\Apps\\DXA（不要放 C:\\Program Files，也不要长期留在「下载」文件夹）。
-2. 双击 DXA-Client.exe 启动。
+2. 双击 DXA-Desktop.exe 启动。
    若出现「Windows 已保护你的电脑」（Microsoft Defender SmartScreen 对未签名程序的提示）：
    点「更多信息」→「仍要运行」即可；想以后不再提示，见项目 README 的「消除 SmartScreen 提示」。
 3. 在登录页填写服务端地址（例如 http://192.168.1.10:8000）、账号与密码。
@@ -131,9 +131,9 @@ def api(path: str, token: str, method: str = "GET", payload: dict | None = None,
 # 各步骤
 # --------------------------------------------------------------------------- #
 def build_client(version: str) -> Path:
-    spec = ROOT / "DXA-Client.spec"
+    spec = ROOT / "DXA-Desktop.spec"
     if not spec.exists():
-        raise SystemExit("缺少 DXA-Client.spec，无法打包客户端")
+        raise SystemExit("缺少 DXA-Desktop.spec，无法打包客户端")
     if shutil.which("pyinstaller") is None:
         try:
             import PyInstaller  # noqa: F401
@@ -141,9 +141,9 @@ def build_client(version: str) -> Path:
             raise SystemExit("未安装 PyInstaller：pip install pyinstaller（建议在客户端虚拟环境执行）") from exc
     print("→ PyInstaller 打包客户端…")
     run([sys.executable, "-m", "PyInstaller", "--clean", "--noconfirm", spec.name], capture=True)
-    exe = ROOT / "dist" / "DXA-Client.exe"
+    exe = ROOT / "dist" / "DXA-Desktop.exe"
     if not exe.exists():
-        raise SystemExit("打包后未找到 dist/DXA-Client.exe")
+        raise SystemExit("打包后未找到 dist/DXA-Desktop.exe")
     return exe
 
 
@@ -153,11 +153,11 @@ def package(exe: Path, version: str) -> Path:
     note = out_dir / "使用说明.txt"
     note.write_text(README_TEMPLATE.format(version=version, built=time.strftime("%Y-%m-%d %H:%M")),
                     encoding="utf-8")
-    shutil.copy2(exe, out_dir / "DXA-Client.exe")
-    zip_path = out_dir / f"DXA-Windows-Client-v{version}.zip"
+    shutil.copy2(exe, out_dir / "DXA-Desktop.exe")
+    zip_path = out_dir / f"DXA-Desktop-v{version}.zip"
     zip_path.unlink(missing_ok=True)
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
-        zf.write(exe, "DXA-Client.exe")
+        zf.write(exe, "DXA-Desktop.exe")
         zf.write(note, "使用说明.txt")
     print(f"→ 发布包：{zip_path.relative_to(ROOT)}（{zip_path.stat().st_size / 1048576:.1f} MB）")
     return zip_path
@@ -176,11 +176,12 @@ def changelog_body(version: str) -> str:
     install = (
         "\n\n---\n\n"
         "### 下载与安装\n\n"
-        f"- **Windows 客户端**：`DXA-Windows-Client-v{version}.zip`（解压后双击 `DXA-Client.exe`）\n"
-        "- **服务端（Docker）**：`docker compose up -d`，镜像 `utterblueme/dxa-server:v{ver}`\n"
-        "- **Compose 文件**：本附件 `docker-compose.yml` 为自包含配置，不需要 `.env`；"
-        "建议改掉 `DXA_SECRET_KEY`（不填也会自动生成随机密钥并持久化到 `data/secret.key`）。\n"
-    ).format(version=version, ver=version)
+        f"- **Windows 客户端**：`DXA-Desktop-v{version}.zip`（解压后双击 `DXA-Desktop.exe`）\n"
+        "- **运行前提**：本机已装 Ollama 或任意 OpenAI 兼容模型服务；"
+        "语音识别可选安装 faster-whisper。\n"
+        "- **数据位置**：`%USERPROFILE%\\.dxa-desktop`（配置、SQLite、模型缓存），"
+        "删除该目录即恢复初始状态。\n"
+    ).format(version=version)
     return head + (body or "该版本暂无详细变更说明。") + install
 
 
@@ -247,8 +248,8 @@ def publish_release(version: str, token: str, assets: list[Path]) -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="DXA 一键发布到 GitHub Release")
-    parser.add_argument("--version", default="", help="版本号，缺省读取 server/app/config.py")
-    parser.add_argument("--skip-build", action="store_true", help="复用 dist/DXA-Client.exe，不重新打包")
+    parser.add_argument("--version", default="", help="版本号，缺省读取 version.py")
+    parser.add_argument("--skip-build", action="store_true", help="复用 dist/DXA-Desktop.exe，不重新打包")
     parser.add_argument("--no-commit", action="store_true", help="只打标签，不自动提交")
     parser.add_argument("--no-push", action="store_true", help="不推送 git（仅本地打标签）")
     parser.add_argument("--force-tag", action="store_true", help="标签已存在时重建并覆盖推送")
@@ -262,21 +263,21 @@ def main() -> int:
     print(f"== DXA 发布 v{version} ==")
     print(f"仓库：{remote_repo()[0]}/{remote_repo()[1]}")
 
-    exe = ROOT / "dist" / "DXA-Client.exe"
+    exe = ROOT / "dist" / "DXA-Desktop.exe"
     if args.skip_build:
         if not exe.exists():
-            raise SystemExit("dist/DXA-Client.exe 不存在，无法跳过一次打包")
-        print("→ 复用现有 dist/DXA-Client.exe")
+            raise SystemExit("dist/DXA-Desktop.exe 不存在，无法跳过一次打包")
+        print("→ 复用现有 dist/DXA-Desktop.exe")
     elif args.dry_run:
         print("→ 计划：PyInstaller 重新打包客户端")
     else:
         exe = build_client(version)
 
     if args.dry_run:
-        print(f"→ 计划：生成 output/release/DXA-Windows-Client-v{version}.zip")
+        print(f"→ 计划：生成 output/release/DXA-Desktop-v{version}.zip")
         print(f"→ 计划：提交 + 标签 v{version} + 推送" if not args.no_commit else
               f"→ 计划：标签 v{version} + 推送")
-        print("→ 计划：创建/更新 GitHub Release 并上传 zip 与 docker-compose.yml")
+        print("→ 计划：创建/更新 GitHub Release 并上传 zip")
         return 0
 
     zip_path = package(exe, version)
@@ -290,7 +291,7 @@ def main() -> int:
         return 0
 
     url = publish_release(version, github_token(),
-                          [zip_path, ROOT / "docker-compose.yml"])
+                          [zip_path])
     print(f"\n完成：{url}")
     return 0
 
