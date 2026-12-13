@@ -20,6 +20,7 @@ class SkillResult:
     reminder: bool = False
     memo: bool = False
     suggestions: list[str] = field(default_factory=list)
+    kind: str = "reminder"  # reminder / alarm / countdown
 
 
 def _period_hour(text: str, hour: int) -> int:
@@ -30,12 +31,49 @@ def _period_hour(text: str, hour: int) -> int:
     return hour
 
 
+_CN_DIGIT = {"零": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5,
+             "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
+
+
+def _cn_to_int(text: str) -> Optional[int]:
+    """把「七」「十二」「二十三」这种口语数字转成 int，转不了返回 None。
+
+    语音识别出来的时间几乎都是中文数字（“明早七点”），只认阿拉伯数字会漏掉一大半，
+    用户会看到“要定几点的闹钟”这种莫名其妙的追问。
+    """
+    text = (text or "").strip()
+    if not text:
+        return None
+    if text.isdigit():
+        return int(text)
+    if text == "十":
+        return 10
+    if "十" in text:
+        head, _, tail = text.partition("十")
+        tens = _CN_DIGIT.get(head, 1) if head else 1
+        ones = _CN_DIGIT.get(tail, 0) if tail else 0
+        if head and head not in _CN_DIGIT:
+            return None
+        if tail and tail not in _CN_DIGIT:
+            return None
+        return tens * 10 + ones
+    if len(text) == 1 and text in _CN_DIGIT:
+        return _CN_DIGIT[text]
+    return None
+
+
+_NUM = r"(\d{1,2}|[零一二两三四五六七八九十]{1,3})"
+
+
 def _parse_due(text: str, now: datetime) -> tuple[Optional[datetime], str]:
-    """从“3分钟后 / 明天8点 / 今晚9点半”里取出时间点，返回 (时间, 去掉时间描述后的正文)。"""
-    relative = re.search(r"(\d+)\s*(秒钟|秒|分钟|分|小时|钟头|天)\s*(?:之后|以后|后)", text)
+    """从“3分钟后 / 明天8点 / 今晚9点半 / 明早七点”里取出时间点，
+    返回 (时间, 去掉时间描述后的正文)。"""
+    relative = re.search(_NUM + r"\s*(秒钟|秒|分钟|分|小时|钟头|天)\s*(?:之后|以后|后)", text)
     if relative:
-        amount = int(relative.group(1))
+        amount = _cn_to_int(relative.group(1))
         unit = relative.group(2)
+        if amount is None:
+            return None, text
         if unit in ("秒钟", "秒"):
             due = now + timedelta(seconds=amount)
         elif unit in ("分钟", "分"):
@@ -46,20 +84,37 @@ def _parse_due(text: str, now: datetime) -> tuple[Optional[datetime], str]:
             due = now + timedelta(days=amount)
         return due, (text[:relative.start()] + text[relative.end():])
 
-    clock = re.search(r"(今天|明天|后天|今晚|明晚)?\s*(早上|上午|中午|下午|傍晚|晚上)?\s*"
-                      r"(\d{1,2})\s*(?:点|时|:|：)\s*(\d{1,2})?\s*分?", text)
+    clock = re.search(r"(今天|明天|后天|今晚|明晚|明早|今早|明晨)?\s*"
+                      r"(早上|上午|中午|下午|傍晚|晚上)?\s*"
+                      + _NUM + r"\s*(?:点|时|:|：)\s*" + _NUM + r"?\s*分?", text)
     if clock:
         day_word, period, hour_text, minute_text = clock.groups()
-        hour = _period_hour(period or day_word or "", int(hour_text))
-        minute = int(minute_text) if minute_text else 0
+        hour = _cn_to_int(hour_text)
+        if hour is None:
+            return None, text
+        hour = _period_hour(period or day_word or "", hour)
+        minute = _cn_to_int(minute_text) if minute_text else 0
+        if minute is None:
+            minute = 0
         if hour > 23 or minute > 59:
             return None, text
-        day_offset = {"明天": 1, "明晚": 1, "后天": 2}.get(day_word or "", 0)
+        day_offset = {"明天": 1, "明晚": 1, "明早": 1, "明晨": 1, "后天": 2}.get(day_word or "", 0)
         due = (now + timedelta(days=day_offset)).replace(hour=hour, minute=minute,
                                                          second=0, microsecond=0)
         if due <= now and day_offset == 0:
             due += timedelta(days=1)
         return due, (text[:clock.start()] + text[clock.end():])
+
+    # 只有时长、没有“后”的说法（“倒计时5分钟”“定时半小时”）
+    duration = re.search(_NUM + r"\s*(秒钟|秒|分钟|分|小时|钟头)", text)
+    if duration:
+        amount = _cn_to_int(duration.group(1))
+        if amount is not None:
+            unit = duration.group(2)
+            delta = (timedelta(seconds=amount) if unit in ("秒钟", "秒") else
+                     timedelta(minutes=amount) if unit in ("分钟", "分") else
+                     timedelta(hours=amount))
+            return now + delta, (text[:duration.start()] + text[duration.end():])
     return None, text
 
 
@@ -68,8 +123,14 @@ def _clean(text: str) -> str:
     text = re.sub(r"^(请你|帮我|给我|麻烦)\s*", "", text.strip())
     text = re.sub(r"(提醒我|提醒一下|记得提醒我|叫我|通知我)", "", text)
     text = re.sub(r"(记一下|记一笔|记录一下|帮我记住|记住|备忘)", "", text)
+    # 闹钟类说法：把“定个…的闹钟”“设个倒计时”里的动作词与名词都剥掉，只留正文
+    text = re.sub(r"(定个|设个|加个|建个|来个|定|设|加|建)\s*(一个|个)?\s*(的)?\s*"
+                  r"(闹钟|定时|倒计时|计时器)", "", text)
+    text = re.sub(r"(闹钟|定时|倒计时|计时器)", "", text)
+    text = re.sub(r"^(定|设|加|建|来|要)\s*", "", text)
     text = text.lstrip(" ：:，,。、")
-    return text.strip(" ：:。，,、！!？?")
+    body = text.strip(" ：:。，,、！!？?").strip("个的 ")
+    return body
 
 
 def route(text: str, store, now: Optional[datetime] = None) -> Optional[SkillResult]:
@@ -100,17 +161,38 @@ def route(text: str, store, now: Optional[datetime] = None) -> Optional[SkillRes
         return SkillResult("共有 %d 条提醒：%s%s。" % (len(pending), "；".join(lines), more),
                            "reminder_list")
 
-    if "提醒" in compact or "叫我" in compact:
+    if re.search(r"提醒|叫我|闹钟|定时|倒计时|计时器", compact):
         due, rest = _parse_due(compact, now)
+        if "闹钟" in compact or re.search(r"叫我起床|叫我起来", compact):
+            kind = "alarm"
+        elif "倒计时" in compact or "计时器" in compact:
+            kind = "countdown"
+        else:
+            kind = "reminder"
         body = _clean(rest) or _clean(compact)
+        # 闹钟/倒计时通常没有“事项”，洗完之后剩下的往往还是时间本身，给一个有意义的默认名
+        if kind == "alarm" and (not body or re.search(r"点|时|:|：", body)):
+            body = "闹钟"
+        elif kind == "countdown" and (not body or re.search(r"分钟|秒|小时|钟头", body)):
+            body = "计时结束"
+        if kind == "alarm" and not due:
+            return SkillResult("要定几点的闹钟？可以说“定个明早七点的闹钟”。", "reminder_help")
+        if kind == "countdown" and not due:
+            return SkillResult("要计时多久？可以说“倒计时 5 分钟”。", "reminder_help")
         if not body:
             return SkillResult("要提醒你什么？可以说“10 分钟后提醒我喝水”。", "reminder_help")
-        item = store.add_reminder(body, due.strftime("%Y-%m-%dT%H:%M:%S") if due else "")
+        store.add_reminder(body, due.strftime("%Y-%m-%dT%H:%M:%S") if due else "", kind)
         when = f"{due.strftime('%H:%M')}" if due else "你下次打开时"
         if due and due.date() != now.date():
             when = f"{due.strftime('%m 月 %d 日 %H:%M')}"
-        return SkillResult(f"好，{when} 提醒你{body}。", "reminder", reminder=True,
-                           suggestions=["看看我的提醒"])
+        if kind == "alarm":
+            text = f"好，闹钟定在 {when}。"
+        elif kind == "countdown":
+            text = f"好，倒计时到 {when} 结束，到点我叫你。"
+        else:
+            text = f"好，{when} 提醒你{body}。"
+        return SkillResult(text, kind, reminder=True,
+                           suggestions=["看看我的提醒"], kind=kind)
 
     # ---------- 备忘：同样先“查看”后“新建” ----------
     if re.search(r"(我的|查看|看看|有什么|有哪些|列一下).{0,4}备忘", compact):

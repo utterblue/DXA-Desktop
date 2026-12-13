@@ -1,0 +1,30 @@
+DXA Desktop 桌面语音助手 v{version}
+===================================
+
+1. 解压到固定目录，例如 C:\Apps\DXA-Desktop（不要长期留在「下载」文件夹，
+   否则系统每次启动都可能拦一次）。
+2. 双击 DXA-Desktop.exe 启动。
+   若出现「Windows 已保护你的电脑」（SmartScreen 对未签名程序的提示）：
+   点「更多信息」→「仍要运行」即可；想以后不再提示，用管理员身份执行
+   tools\sign_local.ps1，把发布者导入本机受信任列表（只影响本机）。
+3. 右上「更多 ▾ → 设置 → 模型」，填一个兼容 OpenAI 的服务（在线即可，不用装本地模型）：
+       服务地址：https://api.deepseek.com/v1
+       模型名  ：deepseek-chat
+       API Key ：你自己的 Key（DPAPI 加密后才落盘）
+   点「测试连接」能看到模型列表就说明通了。想用本机 Ollama 也可以，
+   地址填 http://127.0.0.1:11434/v1。
+4. 「设置 → 语音」：识别方式保持 auto；在线识别地址留空表示跟随大模型服务。
+   你的服务若不支持 /audio/transcriptions，就单独填一个支持识别的地址。
+5. 点麦克风、按快捷键或直接打字回车开始对话。
+
+说明：
+- 单文件约 {size} MB，不含任何本地推理运行时：识别与大模型都走你配置的在线接口。
+- 录音会上传到识别接口；不想上传，可在源码环境装 faster-whisper 并把识别方式切成 local。
+- 语音合成默认 Edge 在线语音，失败自动回落 Windows 自带的 SAPI（纯离线）。
+- 关闭窗口 = 最小化到任务栏；退出请用「更多 ▾ → 退出 DXA」。
+- 遇到问题先跑一次自检，结果写在 %USERPROFILE%\.dxa-desktop\selftest.log：
+       DXA-Desktop.exe --selftest
+- 配置分两处文件，同一个目录：%USERPROFILE%\.dxa-desktop\settings.json（模型/语音）
+  与 client.json（音量/置顶/快捷键/唤醒词）。删掉整个 .dxa-desktop 即恢复初始状态。
+
+版本：v{version}    构建时间：{built}

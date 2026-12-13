@@ -68,14 +68,19 @@ def _build_reminders(app) -> None:
 
 
 def refresh_reminders(app) -> None:
-    if not app.cfg.get("token"):
-        return
+    """拉本机提醒与备忘。
+
+    以前这里有一句 `if not app.cfg.get("token"): return`——那是服务端时代的登录判断。
+    单机版 client.json 已经不存 token，于是这个函数永远在第一行返回，语音里说的提醒
+    明明写进了 SQLite，界面上却一条都看不到。单机版没有鉴权，直接查。
+    """
 
     def worker() -> None:
         try:
             rows = app.api.reminders()
             memos = app.api.memos()
-        except ApiError:
+        except ApiError as exc:
+            app.post(lambda: app._set_status(f"读取提醒失败：{exc}", "#dc2626"))
             return
         app.post(lambda: app._fill_reminders(rows, memos))
 
@@ -122,8 +127,6 @@ def remove_reminder(app) -> None:
 
 def _poll_reminders(app) -> None:
     def worker() -> None:
-        if not app.cfg.get("token"):
-            return
         try:
             due = app.api.due_reminders()
         except ApiError:
@@ -134,8 +137,7 @@ def _poll_reminders(app) -> None:
             app._reminder_seen.add(item["id"])
             app.post(lambda value=item: app._show_reminder(value))
 
-    if app.cfg.get("token"):
-        threading.Thread(target=worker, daemon=True).start()
+    threading.Thread(target=worker, daemon=True).start()
     app.root.after(20_000, app._poll_reminders)
 
 

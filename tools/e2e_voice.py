@@ -30,7 +30,7 @@ MOCK_ANSWER = "天空是蓝的，因为空气把阳光里的蓝光散射得比�
 
 
 class _MockHandler(BaseHTTPRequestHandler):
-    """只实现两个接口，够 LLMClient 用。"""
+    """只实现三个接口，够 LLMClient 与 OnlineRecognizer 用。"""
 
     def _send(self, payload: dict) -> None:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -49,13 +49,24 @@ class _MockHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802
         length = int(self.headers.get("Content-Length") or 0)
         raw = self.rfile.read(length) if length else b"{}"
+        path = self.path.rstrip("/")
+
+        # 在线语音识别：校验 multipart 里确实带了 WAV 与 model 字段
+        if path.endswith("/audio/transcriptions"):
+            if self.headers.get("Content-Type", "").split(";")[0] != "multipart/form-data":
+                self.send_error(400, "not multipart")
+                return
+            self.server.seen_asr.append(raw)  # type: ignore[attr-defined]
+            self._send({"text": self.server.transcript})  # type: ignore[attr-defined]
+            return
+
+        if not path.endswith("/chat/completions"):
+            self.send_error(404)
+            return
         try:
             payload = json.loads(raw.decode("utf-8"))
         except json.JSONDecodeError:
             self.send_error(400)
-            return
-        if not self.path.rstrip("/").endswith("/chat/completions"):
-            self.send_error(404)
             return
         # 把请求原样记下来，便于断言"我们确实把问题发过去了"
         self.server.seen.append(payload)  # type: ignore[attr-defined]
@@ -72,9 +83,11 @@ class _MockHandler(BaseHTTPRequestHandler):
         pass
 
 
-def start_mock() -> tuple[ThreadingHTTPServer, str]:
+def start_mock(transcript: str = "") -> tuple[ThreadingHTTPServer, str]:
     server = ThreadingHTTPServer(("127.0.0.1", 0), _MockHandler)
     server.seen = []  # type: ignore[attr-defined]
+    server.seen_asr = []  # type: ignore[attr-defined]
+    server.transcript = transcript  # type: ignore[attr-defined]
     threading.Thread(target=server.serve_forever, daemon=True).start()
     port = server.server_address[1]
     return server, f"http://127.0.0.1:{port}/v1"
@@ -89,6 +102,8 @@ def _probe_port(host: str, port: int) -> bool:
 def main() -> int:
     parser = argparse.ArgumentParser(description="DXA 语音全链路实测")
     parser.add_argument("--text", default="为什么天空是蓝色的", help="要念给麦克风的那句话")
+    parser.add_argument("--asr", choices=["local", "online"], default="local",
+                        help="local=本地 faster-whisper（需已安装）；online=假在线识别接口")
     parser.add_argument("--keep", action="store_true", help="保留临时目录")
     args = parser.parse_args()
 
@@ -98,15 +113,16 @@ def main() -> int:
 
     import local_api
 
-    server, base = start_mock()
+    server, base = start_mock(transcript=args.text)
     assert _probe_port("127.0.0.1", server.server_address[1]), "假模型服务没起来"
-    print(f"假模型服务：{base}（只回固定一句话，用于验证链路）")
-    print(f"待测语句：{args.text}\n")
+    print(f"假模型服务：{base}（只回固定内容，用于验证链路）")
+    print(f"待测语句：{args.text}｜识别方式：{args.asr}\n")
 
     workdir = Path(tempfile.mkdtemp(prefix="dxa-e2e-"))
     settings = Settings(workdir / "settings.json")
     settings.update(llm_base=base, llm_model="mock-echo", llm_timeout=20,
-                    asr_language="zh", tts_engine="sapi")
+                    asr_language="zh", tts_engine="sapi",
+                    asr_engine=args.asr, asr_base=base, asr_model="whisper-1")
     store = Store(workdir / "dxa.db")
     api = local_api.LocalApi(settings, store)
 
@@ -136,15 +152,23 @@ def main() -> int:
 
     state: dict[str, str] = {}
 
-    # 2) 语音识别
+    # 2) 语音识别（本地 whisper 或假在线接口，取决于 --asr）
     def do_recognize() -> str:
         data = api.recognize(wav)
         if not data.get("text"):
             raise RuntimeError("识别结果为空")
+        if args.asr == "online":
+            if not server.seen_asr:  # type: ignore[attr-defined]
+                raise RuntimeError("在线识别接口没有收到 multipart 请求")
+            body = server.seen_asr[-1]  # type: ignore[attr-defined]
+            if b"RIFF" not in body or b'name="model"' not in body:
+                raise RuntimeError("multipart 里缺少 WAV 或 model 字段")
+            if not str(data["engine"]).startswith("在线识别"):
+                raise RuntimeError(f"没有走在线识别：{data['engine']}")
         state["heard"] = data["text"]
         return f"{data['engine']} → {data['text']!r}（{data['duration']}s）"
 
-    step("语音识别（faster-whisper）", do_recognize)
+    step(f"语音识别（{args.asr}）", do_recognize)
 
     # 3) 编排 + 大模型（考一句内置技能答不了的话，必须走模型）
     def do_ask() -> str:

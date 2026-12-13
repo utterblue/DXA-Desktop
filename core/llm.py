@@ -124,7 +124,8 @@ class LLMClient:
     def chat(self, messages: Iterable[dict], temperature: float | None = None,
              max_tokens: int | None = None) -> str:
         if not self.model:
-            raise LLMError("还没有选择模型", 0, hint="在「设置 → 模型」里填入模型名，如 qwen2.5:7b")
+            raise LLMError("还没有选择模型", 0,
+                           hint="在「设置 → 模型」里填服务地址与模型名，例如 deepseek-chat")
         payload: dict[str, Any] = {
             "model": self.model,
             "messages": list(messages),

@@ -14,9 +14,11 @@ from typing import Any
 from . import secrets
 
 DEFAULTS: dict[str, Any] = {
-    # 大模型：默认连本机 Ollama，只要兼容 OpenAI 的 /chat/completions 都能用
-    "llm_base": "http://127.0.0.1:11434/v1",
-    "llm_model": "qwen2.5:7b",
+    # 大模型：默认留空，第一次用请在设置里填在线服务地址（任何兼容 OpenAI 的都能用）。
+    # 本机 Ollama 一样支持，只是不再作为推荐路径——发布版不再内置本地模型，
+    # 让用户少下几百 MB 的运行时。
+    "llm_base": "",
+    "llm_model": "",
     "llm_temperature": 0.6,
     "llm_max_tokens": 800,
     "llm_timeout": 90,
@@ -25,7 +27,11 @@ DEFAULTS: dict[str, Any] = {
         "一般不超过三句话；需要列点时最多三条。"
     ),
     # 语音
-    "asr_model": "base",          # tiny / base / small / medium
+    # asr_engine：auto=有本地 whisper 就本地、否则走在线；local/online 强制其一；off 关闭
+    "asr_engine": "auto",
+    "asr_base": "",               # 在线识别地址，留空则跟随大模型地址
+    "asr_model": "whisper-1",
+    "asr_model_size": "base",     # 仅本地 whisper 用：tiny / base / small / medium
     "asr_language": "zh",
     "asr_device": "auto",         # auto / cpu / cuda
     "tts_engine": "edge",         # edge（需联网，音质好）/ sapi（纯离线）
@@ -75,6 +81,13 @@ class Settings:
                 for key, value in raw.items():
                     if key in DEFAULTS or key.startswith("llm_key"):
                         self._data[key] = value
+                # v2.0 的 asr_model 存的是 whisper 规格（base/small…），v2.1 起这个键改用
+                # 在线模型名，本地规格挪到 asr_model_size。老配置要搬一次，否则会拿着
+                # “base” 去请求在线接口，用户只会看到 400。
+                if "asr_model_size" not in raw and str(raw.get("asr_model", "")) in (
+                        "tiny", "base", "small", "medium"):
+                    self._data["asr_model_size"] = raw["asr_model"]
+                    self._data["asr_model"] = DEFAULTS["asr_model"]
 
     def save(self) -> None:
         with self._lock:

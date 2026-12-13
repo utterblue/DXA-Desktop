@@ -40,6 +40,7 @@ DEFAULTS: dict[str, Any] = {
     "music_dir": "",
     "volume": 60,
     "conversation_id": "",
+    "win_size": "",           # 上次关闭时的窗口大小，如 720x520
     "input_device": None,  # 可选：指定录音设备索引；None 表示自动探测可用端点
 }
 

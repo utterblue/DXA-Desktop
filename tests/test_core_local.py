@@ -144,9 +144,11 @@ def test_local_api_routes_regions_and_tts(tmp_path: Path, monkeypatch) -> None:
                             "synthesize": lambda _self, text: (b"RIFFfake", "audio/wav")})()))
     assert api.download(url) == b"RIFFfake"
 
-    # 识别器把模型缓存指到数据目录（曾经误写成 settings.models_dir()，构造即崩）
+    # 识别器把本地模型缓存指到数据目录（曾经误写成 settings.models_dir()，构造即崩），
+    # 并且外层统一封装成“本地优先、在线兜底”的 SpeechRecognizer
     from core.settings import models_dir
-    assert api.recognizer.models_dir == models_dir()
+    assert api.recognizer.local.models_dir == models_dir()
+    assert api.recognizer.online is not None
 
     # 单机版没有设备与场景：这些接口在 v2.0 已经删掉，调不到才是预期
     assert not hasattr(api, "devices")

@@ -37,34 +37,7 @@ ROOT = Path(__file__).resolve().parent.parent
 API = "https://api.github.com"
 UPLOAD_API = "https://uploads.github.com"
 
-README_TEMPLATE = """DXA Desktop 单机语音助手 v{version}
-==============================
-
-1. 解压到固定目录，例如 C:\\Apps\\DXA-Desktop（不要放 C:\\Program Files，
-   也不要长期留在「下载」文件夹，否则系统每次启动都可能拦一次）。
-2. 先装一个模型运行时：推荐 Ollama（Windows 安装包一路下一步），然后拉一个模型：
-       ollama pull qwen2.5:3b
-   内存 8G 选 3b，16G 以上可以 7b。
-3. 双击 DXA-Desktop.exe 启动。
-   若出现「Windows 已保护你的电脑」（SmartScreen 对未签名程序的提示）：
-   点「更多信息」→「仍要运行」即可；想以后不再提示，用管理员 PowerShell 执行
-   tools\\sign_local.ps1 把发布者导入本机受信任列表（只影响本机）。
-4. 菜单「设置 → 模型」：地址默认 http://127.0.0.1:11434/v1，模型名填 qwen2.5:3b，
-   点「测试连接」能看到模型列表即可（双击列表名字直接填入）。
-5. 点麦克风、按快捷键或直接打字回车开始对话。
-
-说明：
-- 语音识别已内置（faster-whisper），首次识别会把 base 模型（约 150MB）下到
-  %USERPROFILE%\\.dxa-desktop\\models；也可手工把模型目录放进去以完全离线。
-- 语音合成默认 Edge 在线语音，失败自动回落 Windows 自带 SAPI（纯离线）。
-- 遇到问题先跑一次自检，结果写在 %USERPROFILE%\\.dxa-desktop\\selftest.log：
-       DXA-Desktop.exe --selftest
-- 设置分两处文件，同一个目录：%USERPROFILE%\\.dxa-desktop\\settings.json（模型/语音）
-  与 client.json（音量/置顶/快捷键/唤醒词）。删掉整个 .dxa-desktop 即恢复初始状态。
-  从 v1.6 客户端升级的用户，原 %USERPROFILE%\\.dxa\\client.json 的界面偏好会自动搬过来。
-
-版本：v{version}    构建时间：{built}
-"""
+ABOUT_TEMPLATE_PATH = ROOT / "tools" / "release_note.txt"
 
 
 # --------------------------------------------------------------------------- #
@@ -185,8 +158,12 @@ def package(exe: Path, version: str) -> Path:
     out_dir = ROOT / "output" / "release"
     out_dir.mkdir(parents=True, exist_ok=True)
     note = out_dir / "使用说明.txt"
-    note.write_text(README_TEMPLATE.format(version=version, built=time.strftime("%Y-%m-%d %H:%M")),
+    template = ABOUT_TEMPLATE_PATH.read_text(encoding="utf-8")
+    note.write_text(template.format(version=version,
+                                    built=time.strftime("%Y-%m-%d %H:%M"),
+                                    size=f"{exe.stat().st_size / 1048576:.1f}"),
                     encoding="utf-8")
+
     shutil.copy2(exe, out_dir / "DXA-Desktop.exe")
     zip_path = out_dir / f"DXA-Desktop-v{version}.zip"
     zip_path.unlink(missing_ok=True)
@@ -211,14 +188,14 @@ def changelog_body(version: str) -> str:
         "\n\n---\n\n"
         "### 下载与安装\n\n"
         f"- **Windows 客户端**：`DXA-Desktop-v{version}.zip`（解压后双击 `DXA-Desktop.exe`）\n"
-        "- **运行前提**：本机已装 Ollama 或任意 OpenAI 兼容模型服务"
-        "（默认地址 `http://127.0.0.1:11434/v1`）。语音识别已内置，无需另装依赖；"
-        "首次识别会下载约 150MB 的 base 模型。\n"
+        "- **运行前提**：一个兼容 OpenAI 的在线服务（地址 + 模型名 + API Key，填在「设置 → 模型」）。"
+        "不再需要装 Ollama，也不需要下载本地识别模型。\n"
         "- **自检**：`DXA-Desktop.exe --selftest`，结果写在 "
         "`%USERPROFILE%\\.dxa-desktop\\selftest.log`。\n"
-        "- **数据位置**：`%USERPROFILE%\\.dxa-desktop`（配置、SQLite、模型缓存），"
+        "- **数据位置**：`%USERPROFILE%\\.dxa-desktop`（配置、SQLite），"
         "删除该目录即恢复初始状态。\n"
     ).format(version=version)
+
     return head + (body or "该版本暂无详细变更说明。") + install
 
 

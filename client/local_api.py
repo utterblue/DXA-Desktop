@@ -13,7 +13,7 @@ import version
 from api import ApiError
 
 from core import regions
-from core.asr import ASRError, Recognizer, wav_duration
+from core.asr import ASRError, OnlineRecognizer, Recognizer, SpeechRecognizer, wav_duration
 from core.db import Store
 from core.engine import Engine, EngineError
 from core.settings import Settings, models_dir
@@ -54,15 +54,26 @@ class LocalApi:
         return self._engine
 
     @property
-    def recognizer(self) -> Recognizer:
+    def recognizer(self) -> SpeechRecognizer:
         if self._recognizer is None:
-            self._recognizer = Recognizer(
-                model_size=str(self.settings.get("asr_model")),
-                language=str(self.settings.get("asr_language")),
-                device=str(self.settings.get("asr_device")),
+            s = self.settings
+            language = str(s.get("asr_language"))
+            local = Recognizer(
+                model_size=str(s.get("asr_model_size") or "base"),
+                language=language,
+                device=str(s.get("asr_device")),
                 # 模型缓存在数据目录下，卸载时删掉 .dxa-desktop 即可清干净
                 models_dir=models_dir(),
             )
+            base = str(s.get("asr_base") or "").strip() or str(s.get("llm_base") or "")
+            online = OnlineRecognizer(
+                base=base,
+                model=str(s.get("asr_model") or "whisper-1"),
+                api_key=s.llm_key,
+                language=language,
+                timeout=min(float(s.get("llm_timeout", 90)), 60),
+            )
+            self._recognizer = SpeechRecognizer(local, online, str(s.get("asr_engine") or "auto"))
         return self._recognizer
 
     @property

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import queue
 import random
+import re
 import sys
 import traceback
 import threading
@@ -47,13 +48,6 @@ try:
 except Exception:  # noqa: BLE001
     winsound = None
 
-try:
-    import pystray  # type: ignore
-    from PIL import Image, ImageDraw  # type: ignore
-except Exception:  # noqa: BLE001
-    pystray = None
-    Image = ImageDraw = None
-
 CLIENT_VERSION = version.APP_VERSION
 ACCENT = "#2563eb"
 MUTED = "#6b7280"
@@ -62,7 +56,8 @@ CARD = "#ffffff"
 
 INTENT_LABEL = {
     "time": "时间", "date": "日期", "reminder": "提醒", "reminder_list": "提醒列表",
-    "reminder_help": "提醒帮助", "memo": "备忘", "memo_list": "备忘列表",
+    "reminder_help": "提醒帮助", "alarm": "闹钟", "countdown": "倒计时",
+    "memo": "备忘", "memo_list": "备忘列表",
     "memo_done": "备忘完成", "memo_help": "备忘帮助", "custom_skill": "技能",
     "qa": "问答", "about": "介绍", "weather_missing": "天气", "media": "媒体",
 }
@@ -87,7 +82,6 @@ class DxaApp:
         self.listening = False
         self._listen_epoch = 0
         self.speaking = False
-        self.tray_icon = None
         self._quitting = False
         self._wake_thread: threading.Thread | None = None
         self._wake_running = False
@@ -106,12 +100,16 @@ class DxaApp:
         self.tts_ready: bool | None = None
 
         root.title(f"小爱桌面助手 · DXA v{CLIENT_VERSION}")
-        root.geometry("820x580")
-        root.minsize(700, 500)
+        # 记住上次的窗口大小；没有记录时给一个更紧凑的默认值（原来 820x580 太大）。
+        # minsize 放到 360x300：真正限制缩放的应该是布局，而不是一个写死的下限。
+        remembered = str(self.cfg.get("win_size") or "")
+        root.geometry(remembered if re.fullmatch(r"\d{3,4}x\d{3,4}", remembered) else "720x520")
+        root.minsize(360, 300)
         root.configure(bg=BG)
+        root.bind("<Configure>", self._on_resize)
         root.attributes("-topmost", bool(self.cfg.get("topmost", True)))
         self._build_ui()
-        root.protocol("WM_DELETE_WINDOW", self.hide_to_tray)
+        root.protocol("WM_DELETE_WINDOW", self.minimize_to_taskbar)
         self._bind_hotkeys()
         self.apply_local_prefs(initial=True)
 
@@ -128,6 +126,12 @@ class DxaApp:
     def save(self) -> None:
         self.cfg["conversation_id"] = self.conversation_id
         self.cfg["volume"] = self.media.volume
+        try:
+            width, height = self.root.winfo_width(), self.root.winfo_height()
+            if width > 300 and height > 240:  # 收起托盘时这两个值是 1，别写坏配置
+                self.cfg["win_size"] = f"{width}x{height}"
+        except Exception:  # noqa: BLE001
+            pass
         store.save_config(self.cfg)
 
     def rebuild_api(self) -> None:
@@ -136,6 +140,36 @@ class DxaApp:
 
     def _set_status(self, text: str, color: str = MUTED) -> None:
         self.status_hint.configure(text=text, fg=color)
+
+    # ------------------------------------------------------------------
+    # 窄窗口适配：窗口缩小到一半时藏掉“次要”控件，而不是让它们被裁掉
+    # ------------------------------------------------------------------
+    def _toggle_pack(self, widget, visible: bool, **pack_kwargs) -> None:
+        """按需 pack / pack_forget，重复调用无副作用。"""
+        managed = bool(widget.winfo_manager())
+        if visible and not managed:
+            widget.pack(**pack_kwargs)
+        elif not visible and managed:
+            widget.pack_forget()
+
+    def _on_resize(self, event) -> None:
+        if event.widget is not self.root:
+            return
+        width = event.width
+        if width == getattr(self, "_last_width", -1):
+            return
+        self._last_width = width
+        # 阈值按“藏起来最不心疼”的顺序排：建议词 > 停止/重播 > 城市 > 模型名
+        self._toggle_pack(self.suggest_row, width >= 440, side="top", fill=X,
+                          padx=16, pady=(2, 0), before=self.media_bar)
+        for button in (getattr(self, "stop_btn", None), getattr(self, "replay_btn", None)):
+            if button is not None:
+                self._toggle_pack(button, width >= 560, side=LEFT, padx=(6, 0), ipady=4)
+        if hasattr(self, "status_city"):
+            self._toggle_pack(self.status_city, width >= 470, side=LEFT, padx=4)
+        if hasattr(self, "model_label"):
+            self._toggle_pack(self.model_label, width >= 600, side=RIGHT, padx=4,
+                              after=self.pin_btn)
 
     def post(self, callback) -> None:
         """把 UI 更新投递到主线程执行（工作线程禁止直接操作 Tk）。"""
@@ -304,7 +338,7 @@ class DxaApp:
         self.menu.add_command(label="上一回答：有帮助", command=lambda: self.feedback(True))
         self.menu.add_command(label="上一回答：没帮助", command=lambda: self.feedback(False))
         self.menu.add_separator()
-        self.menu.add_command(label="隐藏到系统托盘", command=self.hide_to_tray)
+        self.menu.add_command(label="最小化到任务栏", command=self.minimize_to_taskbar)
         self.menu.add_command(label="退出 DXA", command=self.quit_app)
 
     # ------------------------------------------------------------------
@@ -749,6 +783,10 @@ class DxaApp:
                 self.tts_ready = bool(caps.get("tts"))
             except Exception:  # noqa: BLE001 - 能力探测失败不影响聊天
                 pass
+            if not str(self.api.settings.get("llm_base") or "").strip():
+                # 发布版默认不连本机 Ollama，第一次用必须显式配一次在线服务
+                self.post(lambda: self._set_status(
+                    "尚未配置模型服务：点右上「更多 ▾」→ 设置里填地址与模型", "#d97706"))
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -924,38 +962,19 @@ class DxaApp:
         self._start_wake_loop()  # 手动录音/播报期间释放过麦克风，这里重新常驻
 
     # ------------------------------------------------------------------
-    # 托盘与退出
+    # 最小化与退出
     # ------------------------------------------------------------------
-    def _tray_image(self):
-        img = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
-        draw = ImageDraw.Draw(img)
-        draw.rounded_rectangle((4, 4, 60, 60), radius=16, fill=(37, 99, 235, 255))
-        draw.ellipse((25, 15, 39, 38), fill=(255, 255, 255, 255))
-        draw.rectangle((30, 36, 34, 45), fill=(255, 255, 255, 255))
-        draw.arc((20, 25, 44, 49), 0, 180, fill=(255, 255, 255, 255), width=3)
-        draw.line((32, 49, 32, 56), fill=(255, 255, 255, 255), width=3)
-        return img
+    def minimize_to_taskbar(self) -> None:
+        """关闭窗口 = 收进任务栏，而不是退出。
 
-    def _ensure_tray(self) -> None:
-        if self.tray_icon is not None or pystray is None or Image is None:
-            return
-        menu = pystray.Menu(
-            pystray.MenuItem("显示主界面", lambda: self.post(self.show_window), default=True),
-            pystray.MenuItem("开始说话", lambda: self.post(self.toggle_listening)),
-            pystray.MenuItem("隐藏主界面", lambda: self.post(self.root.withdraw)),
-            pystray.Menu.SEPARATOR,
-            pystray.MenuItem("退出 DXA", lambda: self.post(self.quit_app)),
-        )
-        self.tray_icon = pystray.Icon("dxa", self._tray_image(), "DXA 桌面助手", menu)
-        threading.Thread(target=self.tray_icon.run, daemon=True).start()
-
-    def hide_to_tray(self) -> None:
-        if pystray is None or Image is None:
+        原来靠 pystray + Pillow 做系统托盘，这两个包让 exe 多出 7MB；
+        换成任务栏最小化后行为一样好找（任务栏图标一直在），体积直接砍掉。
+        """
+        try:
             self.root.iconify()
-            return
-        self._ensure_tray()
-        self.root.withdraw()
-        self._set_status("已隐藏到系统托盘，右键托盘图标可退出")
+        except Exception:  # noqa: BLE001
+            self.root.withdraw()
+        self._set_status("已最小化到任务栏，点任务栏图标即可回来")
 
     def show_window(self) -> None:
         self.root.deiconify()
@@ -979,11 +998,6 @@ class DxaApp:
         self.media.stop()
         if hasattr(self, "_tts_player"):
             self._tts_player.cleanup()
-        if self.tray_icon is not None:
-            try:
-                self.tray_icon.stop()
-            except Exception:  # noqa: BLE001
-                pass
         if keyboard is not None:
             try:
                 keyboard.unhook_all_hotkeys()

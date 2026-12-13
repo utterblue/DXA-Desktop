@@ -183,3 +183,155 @@ def rms_of(pcm: bytes) -> float:
     values = struct.unpack("<%dh" % count, pcm[:count * 2])
     total = sum(value * value for value in values)
     return (total / count) ** 0.5
+
+
+class OnlineRecognizer:
+    """在线语音识别：任何兼容 OpenAI `/audio/transcriptions` 的服务。
+
+    之所以留着这条路：把 faster-whisper（ctranslate2 + onnxruntime 约 120MB）打进单文件
+    exe 会让体积膨胀到 110MB 以上。绝大多数用户本来就要连在线大模型，多一次识别请求
+    换来一个十几 MB 的绿色软件，是更划算的取舍。
+    """
+
+    def __init__(self, base: str = "", model: str = "whisper-1", api_key: str = "",
+                 language: str = "zh", timeout: float = 60):
+        self.base = (base or "").rstrip("/")
+        self.model = model or "whisper-1"
+        self.api_key = api_key or ""
+        self.language = language or "zh"
+        self.timeout = float(timeout)
+        self._label = ""
+
+    @property
+    def available(self) -> bool:
+        return bool(self.base)
+
+    @property
+    def label(self) -> str:
+        return self._label or f"在线识别 · {self.model}"
+
+    def _url(self) -> str:
+        return (self.base + "/audio/transcriptions" if self.base.endswith("/v1")
+                else self.base + "/v1/audio/transcriptions")
+
+    def transcribe(self, audio: bytes, sample_rate: int = 16000) -> str:
+        import json
+        import urllib.error
+        import urllib.request
+        import uuid
+
+        if not audio:
+            return ""
+        wav = pcm_to_wav(audio, sample_rate)
+        boundary = "----dxa" + uuid.uuid4().hex
+        parts: list[bytes] = []
+
+        def field(name: str, value: str) -> None:
+            parts.append(f"--{boundary}\r\nContent-Disposition: form-data; "
+                         f"name=\"{name}\"\r\n\r\n{value}\r\n".encode("utf-8"))
+
+        parts.append(f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; "
+                     f"filename=\"audio.wav\"\r\nContent-Type: audio/wav\r\n\r\n".encode("utf-8"))
+        parts.append(wav)
+        parts.append(b"\r\n")
+        field("model", self.model)
+        if self.language and self.language != "auto":
+            field("language", "zh" if self.language.startswith("zh") else self.language)
+        field("response_format", "json")
+        parts.append(f"--{boundary}--\r\n".encode("utf-8"))
+        body = b"".join(parts)
+
+        headers = {"Content-Type": f"multipart/form-data; boundary={boundary}",
+                   "Accept": "application/json"}
+        if self.api_key:
+            headers["Authorization"] = "Bearer " + self.api_key
+        request = urllib.request.Request(self._url(), data=body, headers=headers, method="POST")
+        try:
+            with urllib.request.urlopen(request, timeout=self.timeout) as response:
+                raw = response.read().decode("utf-8", errors="replace")
+        except urllib.error.HTTPError as exc:
+            detail = ""
+            try:
+                detail = exc.read().decode("utf-8", "replace")[:160]
+            except Exception:  # noqa: BLE001
+                pass
+            if exc.code in (401, 403):
+                raise ASRError("在线语音识别拒绝访问（401/403），请检查 API Key") from exc
+            if exc.code == 404:
+                # 大模型服务能聊天不代表它提供语音识别：很多网关只开对话接口
+                raise ASRError(
+                    f"这个地址没有语音识别接口（404）。{self.base} 可能只提供对话服务，"
+                    "请在「设置 → 语音」单独填一个支持 /audio/transcriptions 的地址，"
+                    "或把识别方式设为 off 改用打字") from exc
+            raise ASRError(f"在线语音识别返回 {exc.code}：{detail or '无详情'}") from exc
+        except Exception as exc:  # noqa: BLE001 - 网络问题统一转成可读提示
+            raise ASRError(f"在线语音识别连接失败：{str(exc)[:160]}") from exc
+        try:
+            data = json.loads(raw or "{}")
+        except ValueError as exc:
+            raise ASRError("在线语音识别返回的不是 JSON，可能地址填成了网页地址") from exc
+        self._label = f"在线识别 · {self.model}"
+        return str(data.get("text") or "").strip()
+
+
+class SpeechRecognizer:
+    """统一入口：装了本地 whisper 就用本地，否则走在线接口。
+
+    本地优先是有意的——离线可用、不用上传录音；在线只是“没装本地运行时”的兜底，
+    保证发布出来的小体积 exe 依然能说话。
+    """
+
+    def __init__(self, local: Optional[Recognizer] = None,
+                 online: Optional[OnlineRecognizer] = None, mode: str = "auto"):
+        self.local = local
+        self.online = online
+        self.mode = (mode or "auto").lower()
+
+    @property
+    def available(self) -> bool:
+        if self.mode == "off":
+            return False
+        if self.mode == "local":
+            return bool(self.local and self.local.available)
+        if self.mode == "online":
+            return bool(self.online and self.online.available)
+        return bool((self.local and self.local.available) or
+                    (self.online and self.online.available))
+
+    @property
+    def label(self) -> str:
+        if self.mode == "local" and self.local:
+            return self.local.label
+        if self.mode == "online" and self.online:
+            return self.online.label
+        if self.local and self.local.available:
+            return self.local.label
+        if self.online and self.online.available:
+            return self.online.label
+        return "未配置语音识别"
+
+    def transcribe(self, audio: bytes, sample_rate: int = 16000) -> str:
+        errors: list[str] = []
+        order = []
+        if self.mode == "local":
+            order = ["local"]
+        elif self.mode == "online":
+            order = ["online"]
+        elif self.mode == "off":
+            raise ASRError("语音识别已在设置里关闭，可以用文字输入")
+        else:
+            order = ["local", "online"]
+        for name in order:
+            engine = self.local if name == "local" else self.online
+            if engine is None or not engine.available:
+                continue
+            try:
+                return engine.transcribe(audio, sample_rate)
+            except ASRError as exc:
+                errors.append(f"{'本地' if name == 'local' else '在线'}：{exc}")
+        if errors:
+            raise ASRError("；".join(errors))
+        raise ASRError(
+            "没有可用的语音识别：发布版不再内置本地模型，请在「设置 → 语音」里填入在线识别"
+            "（地址与 Key 可与大模型相同），或直接用文字输入。")
+

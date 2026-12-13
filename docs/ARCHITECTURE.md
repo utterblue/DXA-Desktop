@@ -1,36 +1,42 @@
-# 架构说明（v2.0.0 单机版）
+# 架构说明（v2.1.0 轻量版）
 
 ## 一句话
 
-一个 Python 进程：Tkinter 界面在主线，推理与识别在工作线程，数据在本地 SQLite，
-模型走 HTTP 调本机运行时。没有第二个进程，没有服务端，没有数据库服务器。
+一个 Python 进程：Tkinter 界面在主线，录音与识别在工作线程，数据在本地 SQLite，
+模型与语音识别走 HTTP 调**你配置的在线服务**（也支持本机 Ollama 等兼容实现）。
+没有第二个进程，没有服务端，没有数据库服务器。
+
+v2.1.0 与 v2.0.0 的唯一架构差别：**把本地推理运行时（faster-whisper / ctranslate2 /
+onnxruntime / numpy / Pillow）移出了安装包**，exe 从 113MB 降到 15MB。识别改用
+OpenAI 兼容的 `/audio/transcriptions`；如果运行环境里恰好装了 faster-whisper，
+`asr_engine=auto` 会优先用本地模型，行为与从前一致。
 
 ```
 ┌──────────────────────── DXA-Desktop.exe ────────────────────────┐
 │  UI 线程（Tkinter）                                             │
-│    主窗口 / 对话区 / 提醒页 / 托盘 / 全局快捷键                   │
+│    主窗口 / 对话区 / 提醒页 / 全局快捷键                         │
 │        │ post(callback)          ▲ 事件队列（40ms 轮询）          │
 │        ▼                         │                              │
 │  工作线程                         │                              │
 │    录音（sounddevice 回调）        │                              │
 │    常驻唤醒（单流 + 能量门控）      │                              │
 │    问答（skills → engine → LLM）  │                              │
-│    识别（faster-whisper）         │                              │
+│    识别（在线 /audio/transcriptions）                             │
 │    合成与播放（Edge / SAPI）       │                              │
 └───────────┬────────────────────────────────────────────────────┘
             │
-   ┌────────▼─────────┐   HTTP    ┌──────────────────────┐
-   │ core（本地内核）  │ ────────► │ Ollama / LM Studio   │
-   │ settings / db    │           │ （127.0.0.1:11434）   │
-   │ skills / engine  │           └──────────────────────┘
-   │ asr / tts / llm  │
-   └────────┬─────────┘
+   ┌────────▼─────────┐   HTTP    ┌──────────────────────────────┐
+   │ core（本地内核）  │ ────────► │ 在线 OpenAI 兼容服务          │
+   │ settings / db    │           │ /v1/chat/completions         │
+   │ skills / engine  │           │ /v1/audio/transcriptions     │
+   │ asr / tts / llm  │           │ （或本机 Ollama 127.0.0.1）   │
+   └────────┬─────────┘           └──────────────────────────────┘
             ▼
    %USERPROFILE%\.dxa-desktop\
        settings.json（模型/语音参数，API Key 经 DPAPI 加密）
        client.json（窗口与交互偏好）
        dxa.db（对话 / 提醒 / 备忘 / 自定义技能）
-       models\（faster-whisper 缓存）
+       models\（仅本地 whisper 模式使用）
        selftest.log / selftest-crash.log（--selftest 的诊断输出）
 ```
 

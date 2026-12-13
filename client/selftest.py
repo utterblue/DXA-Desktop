@@ -79,6 +79,8 @@ def run() -> int:
     log.emit(f"exe 内运行：{getattr(sys, 'frozen', False)}｜Python {platform.python_version()}")
     log.emit(f"数据目录：{data_dir()}")
     log.emit(f"模型地址：{settings.get('llm_base')}｜模型：{settings.get('llm_model')}")
+    log.emit(f"语音识别：{settings.get('asr_engine')}｜在线识别地址："
+             f"{settings.get('asr_base') or '（跟随大模型）'}｜模型：{settings.get('asr_model')}")
     log.emit("")
 
     log.probe("数据目录可写", lambda: _write_probe(Path(data_dir())))
@@ -86,22 +88,29 @@ def run() -> int:
     tts_ok = log.probe("语音合成（SAPI）", _probe_tts)
 
     def asr_probe() -> str:
-        from core.asr import Recognizer
+        from core.asr import OnlineRecognizer, Recognizer, SpeechRecognizer
         from core.settings import models_dir
         from core.tts import Speaker
         data, _mime = Speaker("sapi", "").synthesize("现在几点了？")
-        recognizer = Recognizer(
-            model_size=str(settings.get("asr_model")),
+        local = Recognizer(
+            model_size=str(settings.get("asr_model_size") or "base"),
             language=str(settings.get("asr_language")),
             device=str(settings.get("asr_device")),
             models_dir=models_dir(),
         )
+        base = str(settings.get("asr_base") or "").strip() or str(settings.get("llm_base") or "")
+        online = OnlineRecognizer(base=base, model=str(settings.get("asr_model") or "whisper-1"),
+                                  api_key=settings.llm_key,
+                                  language=str(settings.get("asr_language")))
+        recognizer = SpeechRecognizer(local, online, str(settings.get("asr_engine") or "auto"))
+        if not recognizer.available:
+            raise RuntimeError("没有可用的识别方式（本地未内置、在线地址为空）")
         text = recognizer.transcribe(data)
         if not text:
-            raise RuntimeError("识别结果为空（模型可能没加载成功）")
+            raise RuntimeError("识别结果为空（可能是模型名不对或音频被拒）")
         return f"{recognizer.label} → {text!r}"
 
-    log.probe("语音识别（faster-whisper）", asr_probe)
+    log.probe("语音识别", asr_probe, optional=True)
 
     def llm_probe() -> str:
         from core.llm import LLMClient, LLMError
@@ -125,7 +134,8 @@ def run() -> int:
         tail += f"，{log.skipped} 项跳过"
     log.emit(tail)
     if log.skipped:
-        log.emit("提示：模型服务跳过一般是因为 Ollama 没启动（双击 Ollama 或在设置里改地址）。")
+        log.emit("提示：大模型/语音识别跳过，通常是没填服务地址或服务没启动；"
+                 "文字聊天不依赖这两项。")
     if not tts_ok:
         log.emit("提示：语音合成失败时请检查 PowerShell 是否可用（SAPI 依赖它）。")
     return 0 if log.passed >= total - log.skipped else 2

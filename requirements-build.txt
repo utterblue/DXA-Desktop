@@ -1,6 +1,11 @@
 # 打包 exe 用的完整依赖（源码运行只需 client/requirements.txt）
 # 用法：pip install -r requirements-build.txt -r client/requirements.txt
 #
+# 默认（轻量版，约 15MB）打包会排除下面这些本地推理包：
+#   faster-whisper / ctranslate2 / onnxruntime / tokenizers / huggingface_hub / av / numpy
+#   PIL + pystray（托盘已改为「关闭=最小化到任务栏」）
+# 想让 exe 内置离线识别（全量版，约 110MB）：set DXA_LOCAL_ASR=1 再打包。
+#
 # ctranslate2 必须锁 4.6.0：4.7.x 的 DLL 被 PyInstaller 收集后，
 # 在 frozen 环境里加载 Whisper 模型会直接 access violation（源码运行则正常）。
 # 升级前先用 `python client/selftest.py` 与 `dist\DXA-Desktop.exe --selftest` 双验证。

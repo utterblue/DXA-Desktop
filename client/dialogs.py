@@ -468,8 +468,9 @@ def open_settings(app) -> None:
     # ------------------------------------------------------------------
     # 模型
     # ------------------------------------------------------------------
-    base_e = _field(model_page, "服务地址", str(settings.get("llm_base")))
-    _hint(model_page, "Ollama 默认 http://127.0.0.1:11434/v1；LM Studio、vLLM 等填各自兼容 OpenAI 的 /v1 地址。")
+    base_e = _field(model_page, "服务地址", str(settings.get("llm_base") or ""))
+    _hint(model_page, "填在线服务兼容 OpenAI 的 /v1 地址，例如 https://api.deepseek.com/v1、"
+                      "https://api.siliconflow.cn/v1；本机 Ollama 则是 http://127.0.0.1:11434/v1。")
     model_e = _field(model_page, "模型名", str(settings.get("llm_model")))
     key_e = _field(model_page, "API Key", show="*")
     key_state = settings.public_view()
@@ -553,16 +554,23 @@ def open_settings(app) -> None:
                     activebackground=BG).pack(anchor="w", padx=22, pady=2)
     wake_e = _field(voice_page, "唤醒词", app.cfg.get("wake_word", "小爱同学"))
 
-    Label(voice_page, text="语音识别（本机 faster-whisper）", bg=BG, fg="#111827",
+    Label(voice_page, text="语音识别", bg=BG, fg="#111827",
           font=("Microsoft YaHei", 9, "bold")).pack(anchor="w", padx=22, pady=(8, 0))
-    asr_model = _combo_row(voice_page, "识别模型", ["tiny", "base", "small", "medium"],
-                           str(settings.get("asr_model")), editable=True)
+    asr_engine = _combo_row(voice_page, "识别方式", ["auto", "online", "local", "off"],
+                            str(settings.get("asr_engine") or "auto"))
+    asr_base = _field(voice_page, "在线识别地址", str(settings.get("asr_base") or ""))
+    asr_model = _field(voice_page, "在线识别模型", str(settings.get("asr_model") or "whisper-1"))
+    asr_size = _combo_row(voice_page, "本地模型", ["tiny", "base", "small", "medium"],
+                          str(settings.get("asr_model_size") or "base"))
     lang_e = _field(voice_page, "识别语言", str(settings.get("asr_language")))
-    asr_device = _combo_row(voice_page, "识别设备", ["auto", "cpu", "cuda"],
+    asr_device = _combo_row(voice_page, "本地识别设备", ["auto", "cpu", "cuda"],
                             str(settings.get("asr_device")))
+    _hint(voice_page, "auto = 装了本地 whisper 就用本地，否则走在线；off 关闭语音输入（仍可打字）。"
+                      "在线识别地址留空表示跟大模型用同一个服务，Key 也用大模型那个。", "#4b5563")
+    _hint(voice_page, f"当前：{app.api.recognizer.label}", "#2563eb")
     if not app.api.recognizer.available:
-        _hint(voice_page, "尚未安装 faster-whisper：语音输入不可用，文字聊天不受影响。"
-                          "安装命令 pip install faster-whisper", "#d97706")
+        _hint(voice_page, "现在没有可用的语音识别：发布版不再内置本地模型以减少体积，"
+                          "请在「在线识别地址」填入服务地址（与模型服务相同即可）。", "#d97706")
 
     Label(voice_page, text="语音合成", bg=BG, fg="#111827",
           font=("Microsoft YaHei", 9, "bold")).pack(anchor="w", padx=22, pady=(8, 0))
@@ -625,10 +633,15 @@ def open_settings(app) -> None:
     # 保存
     # ------------------------------------------------------------------
     def save() -> None:
-        base = base_e.get().strip() or "http://127.0.0.1:11434/v1"
+        base = base_e.get().strip()
         model = model_e.get().strip()
+        if not base:
+            messagebox.showwarning("需要服务地址",
+                                   "请填写兼容 OpenAI 的服务地址，\n"
+                                   "例如 https://api.deepseek.com/v1", parent=win)
+            return
         if not model:
-            messagebox.showwarning("需要模型名", "请填写模型名，例如 qwen2.5:7b。", parent=win)
+            messagebox.showwarning("需要模型名", "请填写模型名，例如 deepseek-chat。", parent=win)
             return
         if not hotkeys.is_valid(hotkey.spec):
             messagebox.showwarning("快捷键无效", "请点击快捷键输入框后重新按下组合键。", parent=win)
@@ -649,7 +662,10 @@ def open_settings(app) -> None:
         settings.update(
             llm_base=base, llm_model=model, llm_temperature=temperature,
             llm_max_tokens=max_tokens, llm_timeout=timeout,
-            asr_model=asr_model.get().strip() or "base",
+            asr_engine=asr_engine.get().strip() or "auto",
+            asr_base=asr_base.get().strip(),
+            asr_model=asr_model.get().strip() or "whisper-1",
+            asr_model_size=asr_size.get().strip() or "base",
             asr_language=lang_e.get().strip() or "zh",
             asr_device=asr_device.get().strip() or "auto",
             tts_engine=tts_engine.get().strip() or "edge",
