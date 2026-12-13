@@ -46,19 +46,35 @@ DXA Desktop 是一个**跑在你自己电脑上**的桌面语音助手：双击�
 | 界面 | 称呼、城市、播报音量、置顶、快捷键、免打扰、音乐目录、打开数据目录 |
 
 第一次运行不需要登录，也不会弹「登录过期」。如果你从 1.6 系列升级过来，
-旧的 `%USERPROFILE%\.dxa\client.json` 不用删——里面的服务端地址与令牌会被自动忽略，
-城市和窗口偏好照旧保留。
+旧的 `%USERPROFILE%\.dxa\client.json` 里只把界面偏好搬进
+`%USERPROFILE%\.dxa-desktop\client.json`，服务端地址与令牌直接丢弃。
+所有数据（配置、SQLite、模型缓存、自检日志）都在 `.dxa-desktop` 一个目录里，
+删掉它等于恢复出厂。
 
-### 语音识别（可选）
+### 语音识别
 
-语音识别依赖 `faster-whisper`，默认不开箱即用。想用语音输入的话：
+发布版 exe **已内置** faster-whisper（含 ctranslate2 运行时），装完就能语音输入，
+不需要再 pip 装任何东西。首次识别会把 `base` 模型（约 150MB）下到
+`%USERPROFILE%\.dxa-desktop\models`，之后离线可用；下载默认走 `hf-mirror.com`
+镜像，官方源在国内基本连不上（想换回官方就设环境变量 `HF_ENDPOINT`）。
+
+想换模型或完全离线，把模型文件放到同名目录即可，程序会优先用本地副本：
+
+```
+%USERPROFILE%\.dxa-desktop\models\
+  base\
+    config.json
+    model.bin
+    tokenizer.json
+    vocabulary.txt
+```
+
+设置里可切 `tiny / base / small / medium`，CPU 上 `base` 已经够用。
+源码运行（未装 faster-whisper）时语音输入不可用，会提示装依赖，文字聊天不受影响：
 
 ```bash
 pip install faster-whisper
 ```
-
-首次识别会自动下载 `base` 模型（约 150 MB，缓存在 `%USERPROFILE%\.dxa-desktop\models`）。
-设置里可切 `tiny / base / small`，CPU 上 `base` 已经够用；不装也能正常用文字输入。
 
 ## 目录结构
 
@@ -93,17 +109,37 @@ docs/             架构说明与变更记录
 ## 开发
 
 ```bash
-python -m pip install -r client/requirements.txt    # 界面与录音依赖
-python client/dxa_client.py                         # 直接跑源码
-python -m pytest tests -q                           # 35 项回归
-python tools/check_version.py                       # 版本号一致性
+python -m venv .venv
+.venv\Scripts\python -m pip install -r client/requirements.txt faster-whisper pyinstaller
+.venv\Scripts\python client/dxa_client.py            # 直接跑源码
+.venv\Scripts\python -m pytest tests -q             # 35 项回归
+.venv\Scripts\python tools/check_version.py         # 版本号一致性
 ```
 
-打包：
+打包与签名：
 
 ```bash
-pyinstaller --clean --noconfirm DXA-Desktop.spec
+.venv\Scripts\python -m PyInstaller --clean --noconfirm DXA-Desktop.spec
+powershell -ExecutionPolicy Bypass -File tools\sign_local.ps1     # 自签名，消除 SmartScreen
 ```
+
+一键发布（打包 → 签名 → 生成 zip → 提交打标签 → GitHub Release）：
+
+```bash
+.venv\Scripts\python tools/release.py              # --no-sign 跳过签名，--skip-build 复用现有 exe
+```
+
+## 排查
+
+窗口程序没有控制台，出问题先跑自检，结果写在 `%USERPROFILE%\.dxa-desktop\selftest.log`：
+
+```bash
+DXA-Desktop.exe --selftest
+```
+
+自检逐项检查数据目录、SQLite、语音合成、语音识别、大模型服务，每跑完一项就落盘，
+所以即使某项让进程崩掉，日志也会停在崩溃点之前。若要排查原生库崩溃，
+同目录下的 `selftest-crash.log` 会记录 faulthandler 抓到的 C 层栈。
 
 ## 路线图
 

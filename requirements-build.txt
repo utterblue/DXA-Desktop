@@ -1,0 +1,16 @@
+# 打包 exe 用的完整依赖（源码运行只需 client/requirements.txt）
+# 用法：pip install -r requirements-build.txt -r client/requirements.txt
+#
+# ctranslate2 必须锁 4.6.0：4.7.x 的 DLL 被 PyInstaller 收集后，
+# 在 frozen 环境里加载 Whisper 模型会直接 access violation（源码运行则正常）。
+# 升级前先用 `python client/selftest.py` 与 `dist\DXA-Desktop.exe --selftest` 双验证。
+faster-whisper==1.2.1
+ctranslate2==4.6.0
+onnxruntime==1.32.0
+tokenizers==0.23.3
+huggingface_hub==2.7.0
+av==19.1.0
+numpy>=1.26
+setuptools<81          # ctranslate2 4.6 仍 import pkg_resources
+
+pyinstaller>=6.15

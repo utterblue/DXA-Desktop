@@ -7,9 +7,7 @@ from __future__ import annotations
 
 import importlib.util
 import io
-import os
 import struct
-import tempfile
 import threading
 import wave
 from pathlib import Path
@@ -43,8 +41,51 @@ def pcm_to_wav(pcm: bytes, rate: int = 16000, channels: int = 1) -> bytes:
     return buffer.getvalue()
 
 
+def wav_to_array(data: bytes, sample_rate: int = 16000):
+    """WAV / 裸 PCM → 16k 单声道 float32 数组。
+
+    刻意不走 faster-whisper 自带的 PyAV 解码：我们的输入永远是自己录的 16 位单声道
+    WAV，用标准库 wave 就够；这样少一条“PyAV 版本与 faster-whisper 不匹配”的故障链
+    （av 19 的 open() 不再接受 metadata_errors，decode_audio 会直接报错）。
+    """
+    import numpy as np
+
+    if data[:4] != b"RIFF":
+        pcm, rate, channels = data, sample_rate, 1
+    else:
+        with wave.open(io.BytesIO(data)) as handle:
+            rate = handle.getframerate() or sample_rate
+            channels = handle.getnchannels()
+            width = handle.getsampwidth()
+            pcm = handle.readframes(handle.getnframes())
+        if width != 2:
+            raise ASRError(f"只支持 16 位 PCM，收到 {width * 8} 位音频")
+    if not pcm:
+        return np.zeros(0, dtype=np.float32)
+    samples = np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0
+    if channels > 1:
+        samples = samples.reshape(-1, channels).mean(axis=1)
+    if rate != sample_rate and len(samples):
+        # 线性插值足够：录音基本都是 16k/44.1k/48k，避免为这一件事引入 scipy
+        target = max(1, int(round(len(samples) * sample_rate / rate)))
+        samples = np.interp(np.linspace(0, len(samples) - 1, target),
+                            np.arange(len(samples)), samples).astype(np.float32)
+    return samples
+
+
 def _has_module(name: str) -> bool:
     return importlib.util.find_spec(name) is not None
+
+
+def _use_mirror_if_needed() -> None:
+    """首次识别要下载模型，huggingface.co 在国内基本连不上，默认走镜像。
+
+    已经手工设了 HF_ENDPOINT 就不动，尊重用户选择（想换回来可设成官方地址）。
+    """
+    import os
+
+    if not os.environ.get("HF_ENDPOINT"):
+        os.environ["HF_ENDPOINT"] = "https://hf-mirror.com"
 
 
 class Recognizer:
@@ -90,36 +131,46 @@ class Recognizer:
                 try:
                     compute = "int8" if device == "cpu" else "float16"
                     kwargs = {"device": device, "compute_type": compute}
-                    if self.models_dir:
+                    ref = self._model_ref()
+                    if self.models_dir and ref == self.model_size:
                         kwargs["download_root"] = str(self.models_dir)
-                    self._model = WhisperModel(self.model_size, **kwargs)
+                        _use_mirror_if_needed()
+                    self._model = WhisperModel(ref, **kwargs)
                     self._label = f"faster-whisper · {self.model_size} · {device}"
                     return self._model
                 except Exception as exc:  # noqa: BLE001
                     errors.append(f"{device}: {str(exc)[:80]}")
             raise ASRError("加载识别模型失败：" + "；".join(errors))
 
+    def _model_ref(self) -> str:
+        """数据目录下有同名模型就直接用，省掉联网下载（离线机器可手工放进去）。
+
+        目录结构：%USERPROFILE%\\.dxa-desktop\\models\\base\\{config.json, model.bin,
+        tokenizer.json, vocabulary.txt}
+        """
+        if self.models_dir:
+            candidate = self.models_dir / self.model_size
+            if (candidate / "model.bin").exists() and (candidate / "config.json").exists():
+                return str(candidate)
+        return self.model_size
+
     def transcribe(self, audio: bytes, sample_rate: int = 16000) -> str:
         """接受 WAV 或裸 PCM，返回识别文本（可能为空）。"""
         if not audio:
             return ""
         model = self._ensure_model()
-        data = pcm_to_wav(audio, sample_rate) if audio[:4] != b"RIFF" else audio
-        handle = tempfile.NamedTemporaryFile(suffix=".wav", delete=False)
-        path = handle.name
+        samples = wav_to_array(audio, sample_rate)
+        if samples.size == 0:
+            return ""
         try:
-            handle.write(data)
-            handle.close()
-            segments, _info = model.transcribe(path, language=self.language,
-                                               beam_size=1, vad_filter=True)
+            segments, _info = model.transcribe(
+                samples, language=self.language, beam_size=1, vad_filter=True,
+                # whisper 的中文默认可能吐繁体；用提示词把它按普通话简体转写，
+                # 比再引一个繁简转换库更轻，也不影响断句
+                initial_prompt="以下是普通话内容，请用简体中文转写。")
             return "".join(segment.text for segment in segments).strip()
         except Exception as exc:  # noqa: BLE001
-            raise ASRError(f"识别失败：{str(exc)[:120]}") from exc
-        finally:
-            try:
-                os.unlink(path)
-            except OSError:
-                pass
+            raise ASRError(f"识别失败：{str(exc)[:160]}") from exc
 
 
 def rms_of(pcm: bytes) -> float:

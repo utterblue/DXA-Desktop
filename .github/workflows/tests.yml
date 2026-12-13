@@ -54,4 +54,4 @@ jobs:
       - name: Install client dependencies
         run: python -m pip install -r client/requirements.txt
       - name: Import client modules
-        run: python -c "import sys; sys.path[:0] = ['.', 'client']; import dxa_client, version, store, audio, wake, api, local_api, reminder_panel, core.engine, core.skills; print('client ok', version.APP_VERSION)"
+        run: python -c "import sys; sys.path[:0] = ['.', 'client']; import dxa_client, version, store, audio, wake, api, local_api, reminder_panel, selftest, core.engine, core.skills; print('client ok', version.APP_VERSION)"

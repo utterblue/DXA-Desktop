@@ -155,8 +155,7 @@ def _wake_app(uploads: list, gate_hit: bool = True):
     import audio
 
     return types.SimpleNamespace(
-        cfg={"wake_enabled": True, "token": "t", "wake_word": "老虎同学",
-             "wake_local_gate": True},
+        cfg={"wake_enabled": True, "wake_word": "老虎同学", "wake_local_gate": True},
         listening=False,
         speaking=False,
         _wake_paused=False,

@@ -1,4 +1,4 @@
-﻿# 用本机自签名证书给 DXA-Client.exe 签名，并把发布者导入「受信任的根 / 受信任的发布者」。
+﻿# 用本机自签名证书给 DXA-Desktop.exe 签名，并把发布者导入「受信任的根 / 受信任的发布者」。
 #
 # 作用：消除「Windows 已保护你的电脑」（SmartScreen 对未签名程序的拦截）。
 # 只影响本机（以及导入了 dxa-local-signer.cer 的机器）；要分发给不特定用户，
@@ -6,11 +6,11 @@
 #
 # 用法（无需管理员，写入 CurrentUser 证书存储）：
 #   powershell -ExecutionPolicy Bypass -File tools\sign_local.ps1
-#   powershell -ExecutionPolicy Bypass -File tools\sign_local.ps1 -Exe "C:\Apps\DXA\DXA-Client.exe"
+#   powershell -ExecutionPolicy Bypass -File tools\sign_local.ps1 -Exe "C:\Apps\DXA\DXA-Desktop.exe"
 #   powershell -ExecutionPolicy Bypass -File tools\sign_local.ps1 -NewCert          # 强制重建证书
 #   powershell -ExecutionPolicy Bypass -File tools\sign_local.ps1 -Thumbprint <指纹> # 复用指定证书（CI 用）
 param(
-    [string]$Exe = (Join-Path $PSScriptRoot "..\dist\DXA-Client.exe"),
+    [string]$Exe = (Join-Path $PSScriptRoot "..\dist\DXA-Desktop.exe"),
     [string]$Subject = "CN=DXA Local Build, O=DXA Project, C=CN",
     [string]$Thumbprint = "",
     [string]$CerPath = (Join-Path $PSScriptRoot "dxa-local-signer.cer"),

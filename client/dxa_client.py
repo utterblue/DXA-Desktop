@@ -994,6 +994,10 @@ class DxaApp:
 
 
 def main() -> None:
+    if "--selftest" in sys.argv:
+        # 窗口程序没有控制台：把模型/识别/合成的探测结果写进文件，便于排查打包问题
+        import selftest
+        sys.exit(selftest.run())
     root = Tk()
     try:
         root.tk.call("tk", "scaling", 1.2)

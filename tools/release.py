@@ -37,23 +37,31 @@ ROOT = Path(__file__).resolve().parent.parent
 API = "https://api.github.com"
 UPLOAD_API = "https://uploads.github.com"
 
-README_TEMPLATE = """DXA Windows 客户端 v{version}
-================================
+README_TEMPLATE = """DXA Desktop 单机语音助手 v{version}
+==============================
 
-1. 解压到固定目录，例如 C:\\Apps\\DXA（不要放 C:\\Program Files，也不要长期留在「下载」文件夹）。
-2. 双击 DXA-Desktop.exe 启动。
-   若出现「Windows 已保护你的电脑」（Microsoft Defender SmartScreen 对未签名程序的提示）：
-   点「更多信息」→「仍要运行」即可；想以后不再提示，见项目 README 的「消除 SmartScreen 提示」。
-3. 在登录页填写服务端地址（例如 http://192.168.1.10:8000）、账号与密码。
-   没有账号时点「注册」，密码需输入两次。
-4. 首次登录会引导配置：所在城市（省 → 市 → 县区，可输入拼音或首字母搜索）、
-   常用地点、语言、音色、唤醒词、快捷键。快捷键点击输入框后直接按下组合键即可录制。
-5. 之后点麦克风按钮或按快捷键说话；鼠标悬停托盘图标可显示/隐藏窗口。
+1. 解压到固定目录，例如 C:\\Apps\\DXA-Desktop（不要放 C:\\Program Files，
+   也不要长期留在「下载」文件夹，否则系统每次启动都可能拦一次）。
+2. 先装一个模型运行时：推荐 Ollama（Windows 安装包一路下一步），然后拉一个模型：
+       ollama pull qwen2.5:3b
+   内存 8G 选 3b，16G 以上可以 7b。
+3. 双击 DXA-Desktop.exe 启动。
+   若出现「Windows 已保护你的电脑」（SmartScreen 对未签名程序的提示）：
+   点「更多信息」→「仍要运行」即可；想以后不再提示，用管理员 PowerShell 执行
+   tools\\sign_local.ps1 把发布者导入本机受信任列表（只影响本机）。
+4. 菜单「设置 → 模型」：地址默认 http://127.0.0.1:11434/v1，模型名填 qwen2.5:3b，
+   点「测试连接」能看到模型列表即可（双击列表名字直接填入）。
+5. 点麦克风、按快捷键或直接打字回车开始对话。
 
 说明：
-- 语音识别依赖服务端配置（Web 控制台「系统配置 → 语音识别」），未配置时可用文字输入。
-- 语音合成开箱即用（服务端内置免费 Edge 语音）。麦克风打不开时用「设置 → 麦克风自检」排查。
-- 配置保存在 %USERPROFILE%\\.dxa\\client.json，删除该文件可恢复初始状态。
+- 语音识别已内置（faster-whisper），首次识别会把 base 模型（约 150MB）下到
+  %USERPROFILE%\\.dxa-desktop\\models；也可手工把模型目录放进去以完全离线。
+- 语音合成默认 Edge 在线语音，失败自动回落 Windows 自带 SAPI（纯离线）。
+- 遇到问题先跑一次自检，结果写在 %USERPROFILE%\\.dxa-desktop\\selftest.log：
+       DXA-Desktop.exe --selftest
+- 设置分两处文件，同一个目录：%USERPROFILE%\\.dxa-desktop\\settings.json（模型/语音）
+  与 client.json（音量/置顶/快捷键/唤醒词）。删掉整个 .dxa-desktop 即恢复初始状态。
+  从 v1.6 客户端升级的用户，原 %USERPROFILE%\\.dxa\\client.json 的界面偏好会自动搬过来。
 
 版本：v{version}    构建时间：{built}
 """
@@ -138,13 +146,39 @@ def build_client(version: str) -> Path:
         try:
             import PyInstaller  # noqa: F401
         except ImportError as exc:
-            raise SystemExit("未安装 PyInstaller：pip install pyinstaller（建议在客户端虚拟环境执行）") from exc
-    print("→ PyInstaller 打包客户端…")
+            raise SystemExit("未安装 PyInstaller：pip install pyinstaller（建议在 .venv 里执行本脚本）") from exc
+    print("→ PyInstaller 打包客户端…（内置 faster-whisper，约 2 分钟）")
     run([sys.executable, "-m", "PyInstaller", "--clean", "--noconfirm", spec.name], capture=True)
     exe = ROOT / "dist" / "DXA-Desktop.exe"
     if not exe.exists():
         raise SystemExit("打包后未找到 dist/DXA-Desktop.exe")
     return exe
+
+
+def sign_exe(exe: Path) -> bool:
+    """用本机自签名证书签名，消除 SmartScreen 对未签名 exe 的拦截。
+
+    只影响本机：证书由 tools/sign_local.ps1 生成并导入「受信任的发布者」。
+    签名失败不算致命（没有 signtool 的机器上会跳过），仅提示。
+    """
+    script = ROOT / "tools" / "sign_local.ps1"
+    if os.name != "nt" or not script.exists():
+        return False
+    powershell = shutil.which("powershell") or shutil.which("pwsh")
+    if not powershell:
+        print("！ 找不到 PowerShell，跳过签名")
+        return False
+    print("→ 给 exe 签名（自签名证书，仅本机受信任）…")
+    result = subprocess.run(
+        [powershell, "-NoProfile", "-ExecutionPolicy", "Bypass",
+         "-File", str(script), "-Exe", str(exe)],
+        capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if result.returncode != 0:
+        tail = (result.stderr or result.stdout or "").strip().splitlines()[-3:]
+        print("！ 签名未完成（可忽略，但首次运行会弹 SmartScreen）：" + " / ".join(tail))
+        return False
+    print("→ 签名完成：" + (result.stdout or "").strip().splitlines()[-1])
+    return True
 
 
 def package(exe: Path, version: str) -> Path:
@@ -254,6 +288,7 @@ def main() -> int:
     parser.add_argument("--no-push", action="store_true", help="不推送 git（仅本地打标签）")
     parser.add_argument("--force-tag", action="store_true", help="标签已存在时重建并覆盖推送")
     parser.add_argument("--no-github", action="store_true", help="只做构建/提交/打标签，不碰 GitHub")
+    parser.add_argument("--no-sign", action="store_true", help="跳过 exe 签名")
     parser.add_argument("--dry-run", action="store_true", help="只打印计划，不改动任何东西")
     args = parser.parse_args()
 
@@ -273,7 +308,11 @@ def main() -> int:
     else:
         exe = build_client(version)
 
+    if not args.dry_run and not args.skip_build and not args.no_sign:
+        sign_exe(exe)
+
     if args.dry_run:
+        print(f"→ 计划：签名 exe（--no-sign 可跳过）")
         print(f"→ 计划：生成 output/release/DXA-Desktop-v{version}.zip")
         print(f"→ 计划：提交 + 标签 v{version} + 推送" if not args.no_commit else
               f"→ 计划：标签 v{version} + 推送")

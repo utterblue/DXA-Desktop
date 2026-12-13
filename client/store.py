@@ -7,10 +7,24 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 
-CONFIG_PATH = Path.home() / ".dxa" / "client.json"
+
+def _data_dir() -> Path:
+    """与 core.settings.data_dir 保持一致：全部落在 %USERPROFILE%\\.dxa-desktop。
+
+    这样「删除这个目录就恢复初始状态」对配置同样成立，用户不用记两个路径。
+    """
+    override = os.environ.get("DXA_DATA_DIR")
+    return Path(override) if override else Path.home() / ".dxa-desktop"
+
+
+CONFIG_PATH = _data_dir() / "client.json"
+
+# v1.6 及更早的客户端把界面偏好放在这里；首次启动时搬一次过来
+LEGACY_PATH = Path.home() / ".dxa" / "client.json"
 
 DEFAULTS: dict[str, Any] = {
     "city": "",
@@ -34,10 +48,13 @@ _save_failures = 0
 
 def load_config() -> dict:
     cfg = dict(DEFAULTS)
-    if not CONFIG_PATH.exists():
+    source = CONFIG_PATH
+    if not source.exists() and LEGACY_PATH.exists():
+        source = LEGACY_PATH
+    if not source.exists():
         return cfg
     try:
-        stored = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+        stored = json.loads(source.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return cfg
     if isinstance(stored, dict):
@@ -45,6 +62,8 @@ def load_config() -> dict:
         for key, value in stored.items():
             if key in DEFAULTS:
                 cfg[key] = value
+    if source != CONFIG_PATH:
+        save_config(cfg)  # 搬完就写新位置，之后不再读旧文件
     return cfg
 
 

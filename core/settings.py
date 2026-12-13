@@ -30,18 +30,12 @@ DEFAULTS: dict[str, Any] = {
     "asr_device": "auto",         # auto / cpu / cuda
     "tts_engine": "edge",         # edge（需联网，音质好）/ sapi（纯离线）
     "tts_voice": "zh-CN-XiaoxiaoNeural",
-    "wake_word": "小爱同学",
-    "wake_enabled": True,
     # 个人信息
     "nickname": "",
     "province": "",
     "city": "",
     "district": "",
     "city_code": "",
-    # 界面
-    "volume": 70,
-    "topmost": True,
-    "hotkey": "Alt+V",
 }
 
 

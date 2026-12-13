@@ -144,6 +144,10 @@ def test_local_api_routes_regions_and_tts(tmp_path: Path, monkeypatch) -> None:
                             "synthesize": lambda _self, text: (b"RIFFfake", "audio/wav")})()))
     assert api.download(url) == b"RIFFfake"
 
+    # 识别器把模型缓存指到数据目录（曾经误写成 settings.models_dir()，构造即崩）
+    from core.settings import models_dir
+    assert api.recognizer.models_dir == models_dir()
+
     # 单机版没有设备与场景：这些接口在 v2.0 已经删掉，调不到才是预期
     assert not hasattr(api, "devices")
     assert not hasattr(api, "scenes")
@@ -155,3 +159,24 @@ def test_skill_time_parser_handles_tomorrow_morning() -> None:
     due, rest = skills._parse_due("明天早上8点提醒我开会", now)
     assert due == datetime(2026, 12, 13, 8, 0)
     assert "提醒" in rest
+
+
+def test_wav_to_array_decodes_downmixes_and_resamples() -> None:
+    """识别前的解码自己用 wave + numpy 完成，绕开 PyAV 的版本兼容问题。"""
+    import pytest
+
+    np = pytest.importorskip("numpy")
+    from core.asr import pcm_to_wav, wav_to_array
+
+    signal = (np.sin(np.linspace(0, 200, 32000)) * 16384).astype("<i2")
+    arr = wav_to_array(pcm_to_wav(signal.tobytes(), 16000, 1), 16000)
+    assert arr.dtype == np.float32
+    assert len(arr) == 32000
+    assert 0.3 < float(np.abs(arr).max()) < 0.6, "16 位满幅一半应映射到 ±0.5"
+
+    stereo = np.stack([signal, signal], axis=1).reshape(-1)
+    assert len(wav_to_array(pcm_to_wav(stereo.tobytes(), 16000, 2), 16000)) == 32000
+
+    wide = wav_to_array(pcm_to_wav(np.tile(signal, 3).tobytes(), 48000, 1), 16000)
+    assert abs(len(wide) - 32000) < 8, "48k 转 16k 应按比例重采样"
+    assert wav_to_array(b"", 16000).size == 0

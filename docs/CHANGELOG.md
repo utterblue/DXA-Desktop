@@ -1,6 +1,6 @@
 # 变更记录
 
-## v2.0.0（2026-12-12）
+## v2.0.0（2026-12-13）
 
 **架构换代：从 C/S 两端改为 Windows 单机，模型与配置全部收进本机进程。**
 
@@ -16,7 +16,8 @@
 
 ### 功能
 - **大模型**直连本机 Ollama / LM Studio / vLLM 等 OpenAI 兼容服务，地址与模型名在设置里填。
-- **语音识别**改为本机 faster-whisper（可选依赖，未安装时提示并自动保留文字输入）。
+- **语音识别**改为本机 faster-whisper，发布版 exe 已内置运行时，装完即用；
+  模型权重按需下载（约 150MB）到本机数据目录，之后完全离线。
 - **语音合成**默认 Edge 免费语音，失败自动回落 Windows SAPI（纯离线）。
 - 提醒、备忘、自定义技能、对话历史全部落本机 SQLite，无需联网。
 - 移除 Home Assistant 设备同步与控制、设备授权、场景联动、Web 控制台与账号体系。
@@ -37,10 +38,36 @@
 - `LocalApi` 删除账号、设备、场景、媒体等不再使用的兼容桩；客户端去掉 401 分支、
   资料同步与声纹识别，`_ask_worker` 不再携带说话人参数。
 
+### 打包与发布
+- **发布形态改为单文件 exe**：`DXA-Desktop.spec` 用 onefile、关闭 UPX，约 114MB，
+  内置 faster-whisper / ctranslate2 / onnxruntime / av，语音识别装完即用；
+  模型权重不进 exe（首次识别下到 `.dxa-desktop\models`，也可手工放入以离线使用）。
+- **锁定 `ctranslate2==4.6.0`**：4.7 系列的 DLL 被 PyInstaller 收集后，在 frozen 环境
+  加载 Whisper 模型会直接 access violation（源码运行却正常）。新增 `requirements-build.txt`
+  记录全部打包期依赖版本，避免下次升级又踩同一个坑。
+- **修正 VC 运行库**：部分 wheel 自带 `msvcp140.dll` 14.26，而 ctranslate2 4.6 /
+  onnxruntime 1.32 由 VS2022 14.4x 编译，打包后加载 `onnxruntime_pybind11_state.pyd`
+  立即 access violation。spec 现统一剔除包内的 VC 运行库、改为显式带上系统
+  `System32` 中的新版本（Analysis 二次扫描塞进来的也会被再次收口）。
+- **新增 `DXA-Desktop.exe --selftest`**：窗口程序无控制台，自检逐项验证数据目录、
+  SQLite、语音合成、语音识别、大模型服务，**每完成一项就写 `selftest.log`**，
+  并用 `faulthandler` 把原生库崩溃栈写入 `selftest-crash.log`，一次自检即可定位
+  “打包缺 DLL / 模型不完整”这类问题。模型服务不可达记为「跳过」而非失败
+  （程序本身没问题，只是 Ollama 没启动）。
+- **首次下载识别模型走镜像**：`hf-mirror.com`（可用 `HF_ENDPOINT` 覆盖），
+  官方源在国内基本连不上，否则用户第一次说话只会看到「识别失败」。
+- `client/asr.py` 支持本地模型目录：`models\<size>\{config.json,model.bin,...}` 存在时
+  直接用本地副本，不再联网；模型缓存统一指向 `.dxa-desktop\models`。
+- 签名脚本默认目标改为 `dist\DXA-Desktop.exe`，`tools/release.py` 打包后自动签名
+  （`--no-sign` 可跳过），并使用单机版「使用说明.txt」模板。
+- `pytest.ini` 限定 `testpaths = tests`，避免递归进打包产物里的第三方测试文件。
+
 ### 迁移说明
 - 与 1.6 系列**数据不互通**：账号、HA 设备、服务端历史不会迁移到本机。
-- 新增 `%USERPROFILE%\.dxa-desktop` 数据目录，删除即恢复初始状态。
-- 旧版 `%USERPROFILE%\.dxa\client.json` 不需要手工删：服务端相关字段会被忽略，城市与窗口偏好保留。
+- 新增 `%USERPROFILE%\.dxa-desktop` 数据目录，配置、SQLite、模型缓存、自检日志全在里面，
+  删除即恢复初始状态。
+- 旧版 `%USERPROFILE%\.dxa\client.json` 首次启动时自动迁移：只搬城市、音量、置顶、
+  快捷键、唤醒词等界面偏好，服务端地址与令牌直接丢弃，之后不再读旧文件。
 
 ### 已知限制
 - 天气、路况尚未接入数据源，问到会明确告知而不是编造。

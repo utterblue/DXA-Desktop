@@ -27,9 +27,11 @@
    └────────┬─────────┘
             ▼
    %USERPROFILE%\.dxa-desktop\
-       settings.json（API Key 经 DPAPI 加密）
+       settings.json（模型/语音参数，API Key 经 DPAPI 加密）
+       client.json（窗口与交互偏好）
        dxa.db（对话 / 提醒 / 备忘 / 自定义技能）
        models\（faster-whisper 缓存）
+       selftest.log / selftest-crash.log（--selftest 的诊断输出）
 ```
 
 ## 分层与职责
@@ -59,16 +61,31 @@
 6. 界面显示，`speak()` 取 `/api/v1/voice/stream`（本地实现返回 `local-tts://`）→
    `download()` 触发 `core.tts` 合成 → `AudioPlayer` 播放。
 
-## 配置分两处，职责不重叠
+## 打包形态
+
+- **单文件 exe**（`DXA-Desktop.spec`，onefile，无 UPX）：约 117MB，内置 faster-whisper /
+  ctranslate2 / onnxruntime / av，语音识别开箱可用。模型权重不进 exe，首次识别下载到
+  `%USERPROFILE%\.dxa-desktop\models\base`；也可手工放模型目录以完全离线。
+- **`--selftest`**：窗口程序没有 stdout，自检把数据目录、SQLite、语音合成、语音识别、
+  大模型服务逐项跑一遍，**每完成一项就写 `selftest.log`**；同时用 `faulthandler`
+  把原生库崩溃栈写到 `selftest-crash.log`。打包缺 DLL、模型不完整这类问题，
+  一次自检就能定位到具体步骤。
+- 签名走 `tools/sign_local.ps1`（自签名证书 + 导入本机「受信任的发布者」），
+  `tools/release.py` 打包后会自动调用；只影响本机，分发到别人电脑仍需 CA 证书。
+
+## 配置分两个文件，同一个目录
 
 | 文件 | 位置 | 存什么 | 谁写 |
 |---|---|---|---|
 | `settings.json` | `%USERPROFILE%\.dxa-desktop\` | 模型地址/模型名/Key、识别与合成参数、称呼与城市 | 设置页「模型 / 语音 / 界面」 |
-| `client.json` | `%USERPROFILE%\.dxa\` | 窗口置顶、音量、快捷键、免打扰、唤醒开关、音乐目录 | 主窗口与设置页 |
+| `client.json` | `%USERPROFILE%\.dxa-desktop\` | 窗口置顶、音量、快捷键、免打扰、唤醒开关、音乐目录 | 主窗口与设置页 |
 
 引擎参数放 `core.settings`，界面偏好放 `client.store`——这样换模型不需要动窗口状态，
-换窗口状态也不用重载模型实例。`client.json` 读取时只认当前定义了键，
-1.6 系列留下的 `server` / `token` / `accounts` 会被直接丢弃，不需要手工删文件。
+换窗口状态也不用重载模型实例。两个文件都在数据目录下，删掉 `.dxa-desktop` 就等于恢复出厂。
+
+`client.json` 读取时只认当前定义的键，1.6 系列留下的 `server` / `token` / `accounts`
+会被直接丢弃；若新位置还没有该文件，会从旧的 `%USERPROFILE%\.dxa\client.json`
+迁移一次界面偏好，然后只写新位置。
 
 ## 线程与卡死防护
 

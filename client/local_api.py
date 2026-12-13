@@ -16,7 +16,7 @@ from core import regions
 from core.asr import ASRError, Recognizer, wav_duration
 from core.db import Store
 from core.engine import Engine, EngineError
-from core.settings import Settings
+from core.settings import Settings, models_dir
 from core.tts import Speaker, TTSError
 
 
@@ -60,6 +60,8 @@ class LocalApi:
                 model_size=str(self.settings.get("asr_model")),
                 language=str(self.settings.get("asr_language")),
                 device=str(self.settings.get("asr_device")),
+                # 模型缓存在数据目录下，卸载时删掉 .dxa-desktop 即可清干净
+                models_dir=models_dir(),
             )
         return self._recognizer
 

@@ -65,6 +65,24 @@ def test_save_config_only_writes_known_keys(store) -> None:
     assert set(saved) == set(store.DEFAULTS)
 
 
+def test_legacy_client_json_is_migrated_once(store, monkeypatch, tmp_path) -> None:
+    """v1.6 把偏好放在 ~/.dxa/client.json；首次启动搬到数据目录并丢掉令牌。"""
+    legacy = tmp_path / "dxa" / "client.json"
+    legacy.parent.mkdir(parents=True)
+    legacy.write_text(json.dumps({"city": "苏州", "volume": 20, "token": "old"}),
+                      encoding="utf-8")
+    monkeypatch.setattr(store, "LEGACY_PATH", legacy)
+
+    cfg = store.load_config()
+    assert cfg["city"] == "苏州" and cfg["volume"] == 20
+    assert store.CONFIG_PATH.exists(), "迁移后应立刻落到新位置"
+    assert "token" not in store.CONFIG_PATH.read_text(encoding="utf-8")
+
+    # 新配置存在后，旧文件的改动不该再影响结果
+    legacy.write_text(json.dumps({"city": "南京"}), encoding="utf-8")
+    assert store.load_config()["city"] == "苏州"
+
+
 def test_broken_config_file_falls_back_to_defaults(store) -> None:
     store.CONFIG_PATH.write_text("{not json", encoding="utf-8")
     assert store.load_config() == store.DEFAULTS
