@@ -4,7 +4,7 @@ keyboard>=0.13.5     # 全局快捷键（默认 Alt+V）
 edge-tts>=6.1        # 播报引擎之一；失败自动回落 Windows SAPI
 
 # 可选：本地语音识别。装了就用本地（离线、不上传录音），没装则走在线 /audio/transcriptions
-# 打包进 exe 会让体积从 15MB 涨到 110MB，所以发布版默认不含它（DXA_LOCAL_ASR=1 才打全量版）
+# 打包进 exe 会让体积从 15.6MB 涨到 56.6MB，所以发布版默认不含它（DXA_LOCAL_ASR=1 才打全量版）
 # faster-whisper>=1.0
 # 可选：本地唤醒词门控（减少识别调用），安装后需自行下载 wakeword 模型
 # openwakeword>=0.5.1

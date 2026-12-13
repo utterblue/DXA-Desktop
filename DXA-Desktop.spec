@@ -9,7 +9,7 @@
     set DXA_LOCAL_ASR=1
     .venv\\Scripts\\python -m PyInstaller --clean --noconfirm DXA-Desktop.spec
 
-全量版约 110MB，功能多一条「离线也能识别」。模型权重始终不进 exe。
+全量版约 60MB，功能多一条「离线也能识别」。模型权重始终不进 exe。
 """
 import os
 
@@ -17,11 +17,16 @@ from PyInstaller.utils.hooks import collect_all
 
 LOCAL_ASR = os.environ.get("DXA_LOCAL_ASR", "0") == "1"
 
-# 只在本地识别链路里出现的重依赖：轻量版整包排除，省掉 ~110MB。
-# PIL + pystray 只用来画系统托盘图标，换成“关闭=最小化到任务栏”后可以整块去掉，
-# 这一项单独就省了 7MB。
-ASR_PACKAGES = ("faster_whisper", "ctranslate2", "tokenizers", "huggingface_hub",
-                "onnxruntime", "av")
+# 本地识别真正需要的只有这四样：ctranslate2 推理、tokenizers 分词、
+# faster_whisper 本体、huggingface_hub 用来在缺模型时下载。
+ASR_PACKAGES = ("faster_whisper", "ctranslate2", "tokenizers", "huggingface_hub")
+
+# 下面这些「看着像识别依赖、实际用不到」的，全量版也一并排除（轻量版同理）：
+#   onnxruntime 44MB —— 只服务于 Silero VAD，核心已改成 vad_filter=False；
+#   av 75MB（x265/avcodec/avfilter…）—— 只服务于 decode_audio，我们喂 numpy 数组；
+#   hf_xet 10MB —— HuggingFace 的分块上传/下载协议，模型走本地目录时用不到；
+#   PIL/pystray —— 托盘去掉后全项目零引用。
+ASR_EXCLUDES = ("onnxruntime", "av", "hf_xet", "PIL", "pystray")
 UI_EXTRAS = ("PIL", "pystray")
 
 datas = [('core/assets/regions.json', 'core/assets')]
@@ -39,14 +44,14 @@ if LOCAL_ASR:
         binaries += pkg_binaries
         hiddenimports += pkg_hidden
     extra_hidden = [
-        'onnxruntime', 'onnxruntime.capi', 'onnxruntime.capi._pybind_state',
-        'onnxruntime.capi.onnxruntime_inference_collection',
         'faster_whisper.vad', 'faster_whisper.feature_extractor',
     ]
-    excludes = []
+    # cudnn64_9.dll 是 ct2 的 CUDA 后端依赖（0.4MB），CPU 识别用不到；
+    # scipy/pandas/matplotlib 是 collect_all 偶尔顺带拖进来的，没有引用。
+    excludes = list(ASR_EXCLUDES) + ["scipy", "pandas", "matplotlib"]
 else:
     extra_hidden = []
-    excludes = list(ASR_PACKAGES) + list(UI_EXTRAS) + [
+    excludes = list(ASR_PACKAGES) + list(ASR_EXCLUDES) + [
         "numpy", "numpy.core", "scipy", "pandas", "matplotlib"]
 
 # ctranslate2 4.6 / onnxruntime 1.32 都是用 VS2022 14.4x 工具链编译的，而某些 wheel
@@ -101,6 +106,9 @@ a = Analysis(
 # Analysis 会根据自己的依赖扫描再塞一遍 vcruntime/msvcp140，这里按目标路径统一收口
 a.binaries = [item for item in a.binaries if not _is_vc(item)]
 a.binaries += [(name, src, "BINARY") for name, src in _system_vc()]
+
+# 注意：ctranslate2.dll 把 cudnn64_9.dll 写在**静态导入表**里（不是 delay-load），
+# 少了它整个 DLL 都加载不起来，所以哪怕只用 CPU 也必须留着（仅 0.4MB）。
 
 pyz = PYZ(a.pure)
 

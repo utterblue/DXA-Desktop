@@ -227,3 +227,19 @@ def test_speech_recognizer_local_mode_never_falls_back(monkeypatch) -> None:
     recognizer = SpeechRecognizer(Local(), Online(), mode="local")
     with pytest.raises(ASRError, match="本地坏了"):
         recognizer.transcribe(b"RIFF")
+
+
+def test_av_shim_when_package_removed(monkeypatch) -> None:
+    """全量版把 av 从包里剔了，faster-whisper 顶层 import 要靠空壳顶住。"""
+    import importlib.util
+    import sys
+
+    from core.asr import install_av_shim
+
+    monkeypatch.delitem(sys.modules, "av", raising=False)
+    monkeypatch.setattr(importlib.util, "find_spec",
+                        lambda name, *a, **k: None if name == "av" else importlib.util.find_spec(name))
+    assert install_av_shim() is True
+    assert sys.modules["av"].__doc__.startswith("shim")
+    # 再调一次应该认出来已存在，不重复注入
+    assert install_av_shim() is False

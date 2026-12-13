@@ -8,7 +8,9 @@ from __future__ import annotations
 import importlib.util
 import io
 import struct
+import sys
 import threading
+import types
 import wave
 from pathlib import Path
 from typing import Optional
@@ -16,6 +18,28 @@ from typing import Optional
 
 class ASRError(RuntimeError):
     pass
+
+
+def install_av_shim() -> bool:
+    """给 faster-whisper 补一个 `av` 空壳，避免把整个 PyAV 打进包里。
+
+    faster_whisper.audio 顶层就 `import av`，但那只是给 decode_audio（喂文件路径）
+    用的；我们喂的是已经解好的 numpy 数组，解码路径永远走不到。PyAV 会拖进
+    ffmpeg 的全套编解码器（x265/avcodec/avfilter…约 75MB），纯属白背。
+    返回 True 表示装的是空壳（说明包被裁过）。
+    """
+    if "av" in sys.modules:
+        return False
+    try:
+        found = importlib.util.find_spec("av") is not None
+    except Exception:  # noqa: BLE001 - frozen 环境里缺包时 find_spec 也可能抛
+        found = False
+    if found:
+        return False
+    module = types.ModuleType("av")
+    module.__doc__ = "shim：只满足 faster-whisper 的 import，不做音频解码"
+    sys.modules["av"] = module
+    return True
 
 
 def wav_duration(data: bytes) -> float:
@@ -124,6 +148,7 @@ class Recognizer:
         with self._lock:
             if self._model is not None:
                 return self._model
+            install_av_shim()  # 必须在 import faster_whisper 之前
             from faster_whisper import WhisperModel  # 延迟导入，启动更快
 
             errors: list[str] = []
@@ -187,12 +212,20 @@ class Recognizer:
         if samples.size == 0:
             return ""
         try:
+            # vad_filter 关掉：Silero VAD 要 onnxruntime（44MB），而包里已经剔掉它。
+            # 录音侧本来就有能量门控，且下面按 no_speech_prob 丢掉静音段的幻觉，
+            # 效果等价而不用背上一个只为 VAD 存在的大依赖。
             segments, _info = model.transcribe(
-                samples, language=self.language, beam_size=1, vad_filter=True,
+                samples, language=self.language, beam_size=1, vad_filter=False,
                 # whisper 的中文默认可能吐繁体；用提示词把它按普通话简体转写，
                 # 比再引一个繁简转换库更轻，也不影响断句
                 initial_prompt="以下是普通话内容，请用简体中文转写。")
-            return "".join(segment.text for segment in segments).strip()
+            parts = []
+            for segment in segments:
+                if getattr(segment, "no_speech_prob", 0.0) > 0.6:
+                    continue
+                parts.append(segment.text)
+            return "".join(parts).strip()
         except Exception as exc:  # noqa: BLE001
             raise ASRError(f"识别失败：{str(exc)[:160]}") from exc
 

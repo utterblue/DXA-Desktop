@@ -4,7 +4,7 @@ DXA Desktop 是一个**跑在你自己电脑上**的桌面语音助手：双击�
 它把话转成文字、交给大模型想清楚、再读给你听。提醒、备忘、对话历史全部落本机 SQLite，
 不需要账号、不需要 NAS、不需要服务端。
 
-> 当前版本 **v2.1.1**｜轻量版 exe **约 15MB**、全量版 **约 113MB**｜无服务端｜无账号
+> 当前版本 **v2.1.2**｜轻量版 exe **15.6MB**、全量版 **56.6MB**｜无服务端｜无账号
 
 这个仓库是从 C/S 架构的 DXA 1.6 系列**分叉**出来的独立项目，两者互不影响：
 1.6 系列继续跑在 NAS 上，本仓库专注单机形态。
@@ -83,14 +83,14 @@ v2.0.0 把 faster-whisper（ctranslate2 + onnxruntime + tokenizers）打进 exe�
 | 包 | exe | 语音识别 |
 |---|---|---|
 | 轻量版（默认） | 15 MB | 只走在线 `/audio/transcriptions` |
-| 全量版 | 113 MB | 内置 faster-whisper，离线可用 |
+| 全量版 | 56.6 MB | 内置 faster-whisper，离线可用（v2.1.2 起：只留 ctranslate2 + tokenizers，剔掉 onnxruntime/av） |
 
 全量版在「设置 → 语音」里会显示本机识别的状态（`本机识别就绪：faster-whisper · base · cpu，模型 141 MB`），
 右边有「下载/检查模型」按钮：模型没下时点它会当场下载（约 150 MB，走 hf-mirror），
 已经下好就是加载一遍确认能用。状态行、按钮都在轻量版里同样存在，只是会写明“这个 exe 没内置”。
 
 ```bash
-# 打一个「全量版」exe，把本地识别打包进去（113MB，与轻量版并存不覆盖）
+# 打一个「全量版」exe，把本地识别打包进去（56.6MB，与轻量版并存不覆盖）
 set DXA_LOCAL_ASR=1
 .venv\Scripts\python -m PyInstaller --clean --noconfirm --distpath dist-full --workpath build-full DXA-Desktop.spec
 ```

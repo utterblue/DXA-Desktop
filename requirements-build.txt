@@ -4,7 +4,8 @@
 # 默认（轻量版，约 15MB）打包会排除下面这些本地推理包：
 #   faster-whisper / ctranslate2 / onnxruntime / tokenizers / huggingface_hub / av / numpy
 #   PIL + pystray（托盘已改为「关闭=最小化到任务栏」）
-# 想让 exe 内置离线识别（全量版，约 110MB）：set DXA_LOCAL_ASR=1 再打包。
+# 想让 exe 内置离线识别（全量版，约 56.6MB）：set DXA_LOCAL_ASR=1 再打包。
+# 全量版不打包 onnxruntime（VAD 用）与 av（解码用），见 DXA-Desktop.spec 的 ASR_EXCLUDES。
 #
 # ctranslate2 必须锁 4.6.0：4.7.x 的 DLL 被 PyInstaller 收集后，
 # 在 frozen 环境里加载 Whisper 模型会直接 access violation（源码运行则正常）。

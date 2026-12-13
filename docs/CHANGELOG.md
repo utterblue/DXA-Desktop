@@ -1,5 +1,37 @@
 # 变更记录
 
+## v2.1.2（2026-12-13）
+
+**全量版瘦身一半：113.0MB → 56.6MB，离线识别功能不变。**
+
+### 体积
+剔掉三块「看着像识别依赖、实际用不到」的东西（都是在 spec 里排除，不是改功能）：
+
+| 剔除项 | 原始体积 | 为什么不需要 |
+|---|---|---|
+| `onnxruntime` | 44 MB | 只服务于 Silero VAD；`vad_filter` 改 false，改用 `no_speech_prob` 丢掉静音段幻觉 |
+| `av`（PyAV） | 75 MB | 只服务于 `decode_audio(文件路径)`；我们喂的是 numpy 数组，运行时注入空壳 `av` 模块顶住 `import` |
+| `hf_xet` | 10 MB | HuggingFace 的分块上传/下载协议；模型已本地缓存或走 hf-mirror 时用不到 |
+| `PIL` / `pystray` | 12 MB | 托盘去掉后全项目零引用 |
+
+- `ctranslate2.dll` 里的 `cudnn64_9.dll` **不能删**：它写在静态导入表里，删了整个 ct2 加载失败
+  （实测 56.5MB 那版自检报 `Failed to load dynlib ctranslate2.dll`）。只占 0.4MB，留着。
+- 试过 UPX：`ctranslate2.dll` 压到 17.8MB，而 PyInstaller onefile 内部 zlib 已把它压到 17.3MB，
+  叠加无收益，放弃（也避免杀软误报）。
+- 剩余 56.6MB 的构成：ct2 17.3 + PYZ 12.6 + openblas 6.3 + tokenizers 2.5 + python 3.0 +
+  libcrypto 2.5 + tk/tcl 3.2 + numpy core 1.5 + sqlite 1.5，基本是离线 whisper 推理的下限。
+
+### 识别
+- `core/asr.py` 新增 `install_av_shim()`：包装里没有 `av` 时注入空壳，让 faster-whisper 的顶层
+  `import av` 能过；源码环境有真 av 时不介入。附单元测试。
+- `vad_filter=False`，改为按 `no_speech_prob > 0.6` 丢弃静音段；实测同一句话识别
+  `'现在几点了。'`，耗时 2.4s（原来带 VAD 约 5.7s）。
+
+### 验证
+- 全量版 `--selftest`：5/6 通过（本地 `faster-whisper · base · cpu → '现在几点了。'`）。
+- 轻量版 `--selftest`：4/6，本地识别如实记「这个 exe 没内置 faster-whisper（轻量版）」。
+- `tools/e2e_voice.py --asr local`：5/5，语音→识别→大模型→播报→落库全通；测试 43 passed。
+
 ## v2.1.1（2026-12-13）
 
 **本地识别入口回归：轻量版与全量版并行发行，设置页能直接看到并准备本机模型。**
