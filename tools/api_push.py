@@ -85,13 +85,20 @@ def main(force: bool = False) -> int:
 
     files = sh("git", "ls-files").split()
     print("本地跟踪文件:", len(files))
+    # 模式位必须跟本地索引一致：早先按后缀猜 100755，远端树因此永远比本地多一批
+    # 可执行位，每次 git fetch 都冒出一堆 mode change。
+    modes = {}
+    for line in sh("git", "ls-files", "-s").splitlines():
+        meta, rel = line.split("\t", 1)
+        modes[rel] = meta.split()[0]
 
     entries = []
     uploaded = 0
     for rel in files:
         index_sha = sh("git", "rev-parse", f"HEAD:{rel}")
         if existing.get(rel) == index_sha:
-            entries.append({"path": rel, "mode": "100644", "type": "blob", "sha": index_sha})
+            entries.append({"path": rel, "mode": modes.get(rel, "100644"),
+                            "type": "blob", "sha": index_sha})
             continue
         key = f"{rel}:{index_sha}"
         cached = state["uploaded"].get(key)
@@ -105,7 +112,7 @@ def main(force: bool = False) -> int:
             uploaded += 1
             print(f"  上传 {rel}")
             time.sleep(0.15)
-        mode = "100755" if rel.endswith((".sh", ".py")) else "100644"
+        mode = modes.get(rel, "100644")
         entries.append({"path": rel, "mode": mode, "type": "blob", "sha": cached})
 
     print(f"新上传 {uploaded} 个 blob，其余复用远端现有树")
