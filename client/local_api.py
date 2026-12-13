@@ -116,7 +116,9 @@ class LocalApi:
     # ------------------------------------------------------------------
     def recognize(self, wav_bytes: bytes, filename: str = "audio.wav") -> dict:
         if not self.recognizer.available:
-            raise ApiError("未安装本地语音识别（faster-whisper），可在设置里切到仅文字模式")
+            raise ApiError(
+                "没有可用的语音识别：轻量版没内置本地识别，请在「设置 → 语音」里"
+                "检查识别方式与在线识别地址，或直接输入文字")
         try:
             text = self.recognizer.transcribe(wav_bytes)
         except ASRError as exc:

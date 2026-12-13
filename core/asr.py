@@ -119,8 +119,8 @@ class Recognizer:
             return self._model
         if not self.available:
             raise ASRError(
-                "未安装本地语音识别组件（faster-whisper）。"
-                "可执行 pip install faster-whisper，或在设置里切到“仅文字模式”。")
+                "本机没有 faster-whisper：轻量版 exe 不内置它，请改用全量版；"
+                "源码环境可 pip install faster-whisper 后再选 local。")
         with self._lock:
             if self._model is not None:
                 return self._model
@@ -148,11 +148,35 @@ class Recognizer:
         目录结构：%USERPROFILE%\\.dxa-desktop\\models\\base\\{config.json, model.bin,
         tokenizer.json, vocabulary.txt}
         """
-        if self.models_dir:
-            candidate = self.models_dir / self.model_size
-            if (candidate / "model.bin").exists() and (candidate / "config.json").exists():
-                return str(candidate)
+        if self.model_present:
+            return str(self.models_dir / self.model_size)
         return self.model_size
+
+    @property
+    def model_dir(self) -> Optional[Path]:
+        return self.models_dir / self.model_size if self.models_dir else None
+
+    @property
+    def model_present(self) -> bool:
+        """模型权重是否已在本机（只查文件，不加载，界面可以随便问）。"""
+        folder = self.model_dir
+        if not folder:
+            return False
+        return (folder / "model.bin").exists() and (folder / "config.json").exists()
+
+    @property
+    def model_size_mb(self) -> float:
+        folder = self.model_dir
+        if not folder or not self.model_present:
+            return 0.0
+        total = sum(item.stat().st_size for item in folder.glob("*") if item.is_file())
+        return total / 1048576
+
+    def prepare(self) -> str:
+        """加载模型；本机没有就当场下载。给设置页的「下载/检查模型」按钮用。"""
+        self._ensure_model()
+        size = self.model_size_mb
+        return f"{self.label}，模型 {size:.0f} MB" if size else self.label
 
     def transcribe(self, audio: bytes, sample_rate: int = 16000) -> str:
         """接受 WAV 或裸 PCM，返回识别文本（可能为空）。"""

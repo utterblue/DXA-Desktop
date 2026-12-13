@@ -78,24 +78,26 @@ v2.0.0 把 faster-whisper（ctranslate2 + onnxruntime + tokenizers）打进 exe�
 
 ## 语音识别
 
-发布版**不内置本地模型**，走你配置的在线接口（OpenAI 兼容 `/audio/transcriptions`，
-模型名默认 `whisper-1`，国内多数服务叫 `whisper-1` 或 `FunAudioLLM/SenseVoiceSmall`）。
+两种发行包，功能相同，只差「本地识别要不要内置」：
 
-想完全离线、不把录音发出去，有两条路：
+| 包 | exe | 语音识别 |
+|---|---|---|
+| 轻量版（默认） | 15 MB | 只走在线 `/audio/transcriptions` |
+| 全量版 | 113 MB | 内置 faster-whisper，离线可用 |
+
+全量版在「设置 → 语音」里会显示本机识别的状态（`本机识别就绪：faster-whisper · base · cpu，模型 141 MB`），
+右边有「下载/检查模型」按钮：模型没下时点它会当场下载（约 150 MB，走 hf-mirror），
+已经下好就是加载一遍确认能用。状态行、按钮都在轻量版里同样存在，只是会写明“这个 exe 没内置”。
 
 ```bash
-# 1) 只在这台机器上用离线识别（源码/虚拟环境运行）
-pip install faster-whisper
-# 设置 → 语音 → 识别方式选 local，首次识别会把 base 模型下到 .dxa-desktop\models
-```
-
-```bash
-# 2) 打一个「全量版」exe，把本地识别打包进去（体积回到 ~110MB）
+# 打一个「全量版」exe，把本地识别打包进去（113MB，与轻量版并存不覆盖）
 set DXA_LOCAL_ASR=1
-.venv\Scripts\python -m PyInstaller --clean --noconfirm DXA-Desktop.spec
+.venv\Scripts\python -m PyInstaller --clean --noconfirm --distpath dist-full --workpath build-full DXA-Desktop.spec
 ```
 
 识别方式是 `auto` 时：装了本地 whisper 就优先本地（不上传），没装就走在线。
+在线识别地址留空表示跟大模型用同一个服务；如果你的服务只做对话（`/audio/transcriptions` 返回 404），
+自检会如实记「跳过」并说明原因——那就用全量版的本地识别。
 
 ## 目录结构
 

@@ -586,8 +586,11 @@ class DxaApp:
         self._set_status(f"识别失败：{message}", "#d97706")
         messagebox.showwarning(
             "语音识别不可用",
-            f"{message}\n\n单机版需要在本机安装 faster-whisper 才能语音输入；"
-            "当前可直接输入文字，或在设置里检查识别模型。")
+            f"{message}\n\n"
+            "• 用全量版（内置本地识别，离线可用）；\n"
+            "• 或在「设置 → 语音」把识别方式改成 online 并填支持 "
+            "/audio/transcriptions 的地址。\n"
+            "文字输入不受影响。")
 
     def _offline_answer(self, text: str, exc: ApiError) -> str:
         """本机没配好模型时的兜底：至少把时间这类确定性信息答出来。"""

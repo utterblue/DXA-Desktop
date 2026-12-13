@@ -8,8 +8,8 @@ from __future__ import annotations
 import os
 import threading
 from tkinter import (
-    BOTH, END, HORIZONTAL, LEFT, RIGHT, X, Y, BooleanVar, Button, Checkbutton,
-    Entry, Frame, Label, Listbox, Scale, Scrollbar, StringVar, Toplevel,
+    BOTH, DISABLED, END, HORIZONTAL, LEFT, NORMAL, RIGHT, X, Y, BooleanVar, Button,
+    Checkbutton, Entry, Frame, Label, Listbox, Scale, Scrollbar, StringVar, Toplevel,
     filedialog, messagebox, ttk,
 )
 
@@ -50,7 +50,7 @@ def _title(win, text: str, sub: str = "") -> None:
 
 def _field(win, label: str, value: str = "", show: str = "", width: int = 26) -> Entry:
     row = Frame(win, bg=BG)
-    row.pack(fill=X, padx=22, pady=5)
+    row.pack(fill=X, padx=22, pady=4)
     Label(row, text=label, bg=BG, fg="#374151", font=("Microsoft YaHei", 9),
           width=9, anchor="w").pack(side=LEFT)
     entry = Entry(row, show=show, font=("Microsoft YaHei", 10), relief="solid",
@@ -77,7 +77,7 @@ class HotkeyField:
         self._capturing = False
         row = Frame(parent, bg=BG)
         self.row = row
-        row.pack(fill=X, padx=22, pady=5)
+        row.pack(fill=X, padx=22, pady=4)
         Label(row, text="快捷键", bg=BG, fg="#374151", font=("Microsoft YaHei", 9),
               width=9, anchor="w").pack(side=LEFT)
         self.entry = Entry(row, font=("Microsoft YaHei", 10), relief="solid", bd=1,
@@ -183,7 +183,7 @@ def _city_field(parent, app, initial: CityField) -> CityField:
     """只读的城市选择行：点击「选择」弹出省/市/县区对话框，不接受手工输入。"""
     state = CityField(initial.code, initial.label)
     row = Frame(parent, bg=BG)
-    row.pack(fill=X, padx=22, pady=5)
+    row.pack(fill=X, padx=22, pady=4)
     Label(row, text="所在城市", bg=BG, fg="#374151", font=("Microsoft YaHei", 9),
           width=9, anchor="w").pack(side=LEFT)
     holder = Frame(row, bg="#ffffff", highlightbackground=BORDER, highlightthickness=1)
@@ -428,7 +428,7 @@ def _combo_row(parent, label: str, values: list[str], current: str,
                editable: bool = False) -> StringVar:
     """一行「标签 + 下拉框」。editable 时允许手输，音色和模型名常不在预设里。"""
     row = Frame(parent, bg=BG)
-    row.pack(fill=X, padx=22, pady=5)
+    row.pack(fill=X, padx=22, pady=4)
     Label(row, text=label, bg=BG, fg="#374151", font=("Microsoft YaHei", 9),
           width=9, anchor="w").pack(side=LEFT)
     var = StringVar(value=current)
@@ -451,7 +451,7 @@ TTS_VOICES = [
 def open_settings(app) -> None:
     """单机版设置：模型 / 语音 / 界面三页，全部写本机文件，不访问网络。"""
     settings = app.api.settings
-    win = _dialog(app, "设置", 620, 660)
+    win = _dialog(app, "设置", 620, 720)
     _title(win, "设置", f"全部保存在本机：{settings.path}")
 
     footer = Frame(win, bg=BG)
@@ -547,15 +547,17 @@ def open_settings(app) -> None:
     # ------------------------------------------------------------------
     wake_var = BooleanVar(value=bool(app.cfg.get("wake_enabled", True)))
     tts_var = BooleanVar(value=bool(app.cfg.get("tts_enabled", True)))
-    for text, var in (("启用语音唤醒（常驻监听麦克风，说唤醒词即开始对话）", wake_var),
-                      ("朗读回答（语音播报）", tts_var)):
-        Checkbutton(voice_page, text=text, variable=var,
+    toggle_row = Frame(voice_page, bg=BG)
+    toggle_row.pack(fill=X, padx=22, pady=(2, 0))
+    for text, var in (("语音唤醒（说唤醒词开始对话）", wake_var),
+                      ("朗读回答", tts_var)):
+        Checkbutton(toggle_row, text=text, variable=var,
                     bg=BG, fg="#374151", font=("Microsoft YaHei", 9),
-                    activebackground=BG).pack(anchor="w", padx=22, pady=2)
+                    activebackground=BG).pack(side=LEFT, padx=(0, 16))
     wake_e = _field(voice_page, "唤醒词", app.cfg.get("wake_word", "小爱同学"))
 
     Label(voice_page, text="语音识别", bg=BG, fg="#111827",
-          font=("Microsoft YaHei", 9, "bold")).pack(anchor="w", padx=22, pady=(8, 0))
+          font=("Microsoft YaHei", 9, "bold")).pack(anchor="w", padx=22, pady=(5, 0))
     asr_engine = _combo_row(voice_page, "识别方式", ["auto", "online", "local", "off"],
                             str(settings.get("asr_engine") or "auto"))
     asr_base = _field(voice_page, "在线识别地址", str(settings.get("asr_base") or ""))
@@ -565,22 +567,61 @@ def open_settings(app) -> None:
     lang_e = _field(voice_page, "识别语言", str(settings.get("asr_language")))
     asr_device = _combo_row(voice_page, "本地识别设备", ["auto", "cpu", "cuda"],
                             str(settings.get("asr_device")))
-    _hint(voice_page, "auto = 装了本地 whisper 就用本地，否则走在线；off 关闭语音输入（仍可打字）。"
-                      "在线识别地址留空表示跟大模型用同一个服务，Key 也用大模型那个。", "#4b5563")
-    _hint(voice_page, f"当前：{app.api.recognizer.label}", "#2563eb")
-    if not app.api.recognizer.available:
-        _hint(voice_page, "现在没有可用的语音识别：发布版不再内置本地模型以减少体积，"
-                          "请在「在线识别地址」填入服务地址（与模型服务相同即可）。", "#d97706")
+    _hint(voice_page, "auto = 有本地识别就用本地，否则在线；off 只用打字。"
+                      "在线地址留空 = 跟大模型同一个服务。")
+
+    local_rec = getattr(app.api.recognizer, "local", None)
+
+    def local_state() -> tuple[str, str]:
+        if local_rec is None or not getattr(local_rec, "available", False):
+            return ("这个 exe 没内置本地识别（轻量版）：可换全量版，或填在线识别地址。", "#d97706")
+        if local_rec.model_present:
+            return (f"本机识别就绪：{local_rec.label}，模型 {local_rec.model_size_mb:.0f} MB，"
+                    "录音不出本机。", "#059669")
+        return ("本机识别已内置，模型待下载（首次识别自动下约 150 MB，也可点右侧按钮）。",
+                "#d97706")
+
+    status_row = Frame(voice_page, bg=BG)
+    status_row.pack(fill=X, padx=22, pady=(0, 2))
+    status_text, status_color = local_state()
+    status_label = Label(status_row, text=status_text, bg=BG, fg=status_color,
+                         font=("Microsoft YaHei", 8), wraplength=430, justify="left",
+                         anchor="w")
+    status_label.pack(side=LEFT, fill=X, expand=True)
+
+    def prepare_local() -> None:
+        if local_rec is None:
+            return
+        prepare_btn.configure(text="准备中…", state=DISABLED)
+
+        def worker() -> None:
+            try:
+                detail = local_rec.prepare()
+                message, color = f"本机识别已就绪：{detail}", "#059669"
+            except Exception as exc:  # noqa: BLE001 - 下载或加载失败要如实回报
+                message, color = f"本地模型准备失败：{str(exc)[:180]}", "#b91c1c"
+
+            def apply() -> None:
+                status_label.configure(text=message, fg=color)
+                prepare_btn.configure(text="下载/检查模型", state=NORMAL)
+
+            app.post(apply)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    prepare_btn = _button(status_row, "下载/检查模型", prepare_local, width=13)
+    prepare_btn.pack(side=RIGHT, padx=(6, 0))
+    _hint(voice_page, f"当前生效：{app.api.recognizer.label}", "#2563eb")
 
     Label(voice_page, text="语音合成", bg=BG, fg="#111827",
-          font=("Microsoft YaHei", 9, "bold")).pack(anchor="w", padx=22, pady=(8, 0))
+          font=("Microsoft YaHei", 9, "bold")).pack(anchor="w", padx=22, pady=(5, 0))
     tts_engine = _combo_row(voice_page, "播报引擎", ["edge", "sapi"], str(settings.get("tts_engine")))
     voice_e = _combo_row(voice_page, "音色", TTS_VOICES, str(settings.get("tts_voice")),
                          editable=True)
     _hint(voice_page, "edge 音质好但需要联网，失败会自动改用 Windows 自带的 sapi（离线可用）。")
 
     voice_actions = Frame(voice_page, bg=BG)
-    voice_actions.pack(fill=X, padx=22, pady=(8, 0))
+    voice_actions.pack(fill=X, padx=22, pady=(4, 0))
     _button(voice_actions, "麦克风自检", lambda: open_mic_check(app), width=11).pack(side=LEFT)
     _button(voice_actions, "试听", lambda: _test_voice(app, win, voice_e.get().strip(),
                                                      tts_engine.get().strip(), tts_var.get()),

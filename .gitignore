@@ -17,6 +17,8 @@ secret.key
 Thumbs.db
 build/
 dist/
+build-full/
+dist-full/
 *.spec
 # 打包配置需要入库，供其他机器/CI 复现构建
 !DXA-Desktop.spec

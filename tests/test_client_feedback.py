@@ -35,8 +35,8 @@ def _install_tk_stub() -> None:
 
     tk = types.ModuleType("tkinter")
     tk._dxa_stub = True
-    for name in ("BOTH", "END", "HORIZONTAL", "LEFT", "RIGHT", "X", "Y",
-                 "BooleanVar", "StringVar", "IntVar"):
+    for name in ("BOTH", "DISABLED", "END", "HORIZONTAL", "LEFT", "NORMAL", "RIGHT",
+                 "X", "Y", "BooleanVar", "StringVar", "IntVar"):
         setattr(tk, name, name)
     for name in ("Button", "Checkbutton", "Entry", "Frame", "Label", "Listbox",
                  "Menu", "Scale", "Scrollbar", "Text", "Tk", "Toplevel"):

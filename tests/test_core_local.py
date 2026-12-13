@@ -182,3 +182,48 @@ def test_wav_to_array_decodes_downmixes_and_resamples() -> None:
     wide = wav_to_array(pcm_to_wav(np.tile(signal, 3).tobytes(), 48000, 1), 16000)
     assert abs(len(wide) - 32000) < 8, "48k 转 16k 应按比例重采样"
     assert wav_to_array(b"", 16000).size == 0
+
+
+def test_local_model_state_and_prepare_helpers(tmp_path) -> None:
+    """设置页的「下载/检查模型」靠这两个属性判断状态，不能靠加载模型。"""
+    from core.asr import Recognizer
+
+    rec = Recognizer(model_size="base", models_dir=tmp_path)
+    assert rec.model_present is False
+    assert rec.model_size_mb == 0.0
+
+    folder = tmp_path / "base"
+    folder.mkdir()
+    (folder / "model.bin").write_bytes(b"x" * 2048)
+    (folder / "config.json").write_text("{}", encoding="utf-8")
+    assert rec.model_present is True
+    assert rec.model_size_mb > 0
+
+    # 只认 base：换个模型规格就是另一份权重
+    assert Recognizer(model_size="small", models_dir=tmp_path).model_present is False
+    assert Recognizer(model_size="base").model_present is False
+
+
+def test_speech_recognizer_local_mode_never_falls_back(monkeypatch) -> None:
+    """识别方式设成 local 时只走本地，避免偷偷上传录音。"""
+    import pytest
+
+    from core.asr import ASRError, SpeechRecognizer
+
+    class Local:
+        available = True
+        label = "local-mock"
+
+        def transcribe(self, audio, sample_rate=16000):
+            raise ASRError("本地坏了")
+
+    class Online:
+        available = True
+        label = "online-mock"
+
+        def transcribe(self, audio, sample_rate=16000):  # pragma: no cover - 不该被调用
+            raise AssertionError("local 模式不应该调用在线识别")
+
+    recognizer = SpeechRecognizer(Local(), Online(), mode="local")
+    with pytest.raises(ASRError, match="本地坏了"):
+        recognizer.transcribe(b"RIFF")

@@ -79,38 +79,61 @@ def run() -> int:
     log.emit(f"exe 内运行：{getattr(sys, 'frozen', False)}｜Python {platform.python_version()}")
     log.emit(f"数据目录：{data_dir()}")
     log.emit(f"模型地址：{settings.get('llm_base')}｜模型：{settings.get('llm_model')}")
-    log.emit(f"语音识别：{settings.get('asr_engine')}｜在线识别地址："
-             f"{settings.get('asr_base') or '（跟随大模型）'}｜模型：{settings.get('asr_model')}")
+    model_size = str(settings.get("asr_model_size") or "base")
+    local_mb = 0.0
+    try:
+        from core.asr import Recognizer
+        from core.settings import models_dir
+        probe_local = Recognizer(model_size=model_size, models_dir=models_dir())
+        local_ready = probe_local.available
+        local_mb = probe_local.model_size_mb if probe_local.model_present else 0.0
+    except Exception:  # noqa: BLE001 - 仅用于打印，不影响后续自检
+        local_ready = False
+    log.emit(f"语音识别：{settings.get('asr_engine')}｜本地模型 {model_size}"
+             f"（{'已内置' if local_ready else '未内置'}，权重{'%.0f MB' % local_mb if local_mb else '未下载'}）"
+             f"｜在线地址：{settings.get('asr_base') or '（跟随大模型）'}")
     log.emit("")
 
     log.probe("数据目录可写", lambda: _write_probe(Path(data_dir())))
     log.probe("SQLite 数据层", _probe_db)
     tts_ok = log.probe("语音合成（SAPI）", _probe_tts)
 
-    def asr_probe() -> str:
-        from core.asr import OnlineRecognizer, Recognizer, SpeechRecognizer
+    def local_asr_probe() -> str:
+        from core.asr import Recognizer
         from core.settings import models_dir
         from core.tts import Speaker
-        data, _mime = Speaker("sapi", "").synthesize("现在几点了？")
-        local = Recognizer(
-            model_size=str(settings.get("asr_model_size") or "base"),
+        recognizer = Recognizer(
+            model_size=model_size,
             language=str(settings.get("asr_language")),
             device=str(settings.get("asr_device")),
             models_dir=models_dir(),
         )
-        base = str(settings.get("asr_base") or "").strip() or str(settings.get("llm_base") or "")
-        online = OnlineRecognizer(base=base, model=str(settings.get("asr_model") or "whisper-1"),
-                                  api_key=settings.llm_key,
-                                  language=str(settings.get("asr_language")))
-        recognizer = SpeechRecognizer(local, online, str(settings.get("asr_engine") or "auto"))
         if not recognizer.available:
-            raise RuntimeError("没有可用的识别方式（本地未内置、在线地址为空）")
+            raise RuntimeError("这个 exe 没内置 faster-whisper（轻量版），本地识别不可用")
+        data, _mime = Speaker("sapi", "").synthesize("现在几点了？")
+        text = recognizer.transcribe(data)
+        if not text:
+            raise RuntimeError("识别结果为空（模型可能没下载完整）")
+        return f"{recognizer.label} → {text!r}"
+
+    log.probe("语音识别（本地 faster-whisper）", local_asr_probe, optional=True)
+
+    def online_asr_probe() -> str:
+        from core.asr import OnlineRecognizer
+        from core.tts import Speaker
+        base = str(settings.get("asr_base") or "").strip() or str(settings.get("llm_base") or "")
+        if not base:
+            raise RuntimeError("没有填在线识别地址")
+        recognizer = OnlineRecognizer(
+            base=base, model=str(settings.get("asr_model") or "whisper-1"),
+            api_key=settings.llm_key, language=str(settings.get("asr_language")))
+        data, _mime = Speaker("sapi", "").synthesize("现在几点了？")
         text = recognizer.transcribe(data)
         if not text:
             raise RuntimeError("识别结果为空（可能是模型名不对或音频被拒）")
         return f"{recognizer.label} → {text!r}"
 
-    log.probe("语音识别", asr_probe, optional=True)
+    log.probe("语音识别（在线 /audio/transcriptions）", online_asr_probe, optional=True)
 
     def llm_probe() -> str:
         from core.llm import LLMClient, LLMError
@@ -127,7 +150,7 @@ def run() -> int:
 
     log.probe("大模型服务", llm_probe, optional=True)
 
-    total = 5
+    total = 6
     log.emit("")
     tail = f"合计 {log.passed}/{total} 项通过"
     if log.skipped:
