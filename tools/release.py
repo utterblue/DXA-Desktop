@@ -38,6 +38,8 @@ API = "https://api.github.com"
 UPLOAD_API = "https://uploads.github.com"
 
 ABOUT_TEMPLATE_PATH = ROOT / "tools" / "release_note.txt"
+FULL_TEMPLATE_PATH = ROOT / "tools" / "release_note_full.txt"
+FULL_EXE = ROOT / "dist-full" / "DXA-Desktop.exe"
 
 
 # --------------------------------------------------------------------------- #
@@ -120,7 +122,7 @@ def build_client(version: str) -> Path:
             import PyInstaller  # noqa: F401
         except ImportError as exc:
             raise SystemExit("未安装 PyInstaller：pip install pyinstaller（建议在 .venv 里执行本脚本）") from exc
-    print("→ PyInstaller 打包客户端…（内置 faster-whisper，约 2 分钟）")
+    print("→ PyInstaller 打包客户端（轻量版，约 2 分钟）…")
     run([sys.executable, "-m", "PyInstaller", "--clean", "--noconfirm", spec.name], capture=True)
     exe = ROOT / "dist" / "DXA-Desktop.exe"
     if not exe.exists():
@@ -171,6 +173,24 @@ def package(exe: Path, version: str) -> Path:
         zf.write(exe, "DXA-Desktop.exe")
         zf.write(note, "使用说明.txt")
     print(f"→ 发布包：{zip_path.relative_to(ROOT)}（{zip_path.stat().st_size / 1048576:.1f} MB）")
+    return zip_path
+
+
+def package_full(exe: Path, version: str) -> Path:
+    """全量版 zip：与轻量版同名规则，后缀 -full，说明文件也区分。"""
+    out_dir = ROOT / "output" / "release"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    note = out_dir / "使用说明-全量版.txt"
+    note.write_text(FULL_TEMPLATE_PATH.read_text(encoding="utf-8").format(
+        version=version, built=time.strftime("%Y-%m-%d %H:%M"),
+        size=f"{exe.stat().st_size / 1048576:.1f}"), encoding="utf-8")
+
+    zip_path = out_dir / f"DXA-Desktop-v{version}-full.zip"
+    zip_path.unlink(missing_ok=True)
+    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.write(exe, "DXA-Desktop.exe")
+        zf.write(note, "使用说明.txt")
+    print(f"→ 全量包：{zip_path.relative_to(ROOT)}（{zip_path.stat().st_size / 1048576:.1f} MB）")
     return zip_path
 
 
@@ -273,6 +293,8 @@ def main() -> int:
     parser.add_argument("--force-tag", action="store_true", help="标签已存在时重建并覆盖推送")
     parser.add_argument("--no-github", action="store_true", help="只做构建/提交/打标签，不碰 GitHub")
     parser.add_argument("--no-sign", action="store_true", help="跳过 exe 签名")
+    parser.add_argument("--with-full", action="store_true",
+                        help="同时把 dist-full/DXA-Desktop.exe 打成全量版资产")
     parser.add_argument("--dry-run", action="store_true", help="只打印计划，不改动任何东西")
     args = parser.parse_args()
 
@@ -298,12 +320,19 @@ def main() -> int:
     if args.dry_run:
         print(f"→ 计划：签名 exe（--no-sign 可跳过）")
         print(f"→ 计划：生成 output/release/DXA-Desktop-v{version}.zip")
+        if args.with_full:
+            print(f"→ 计划：生成 output/release/DXA-Desktop-v{version}-full.zip（全量版）")
         print(f"→ 计划：提交 + 标签 v{version} + 推送" if not args.no_commit else
               f"→ 计划：标签 v{version} + 推送")
         print("→ 计划：创建/更新 GitHub Release 并上传 zip")
         return 0
 
     zip_path = package(exe, version)
+    assets = [zip_path]
+    if args.with_full:
+        if not FULL_EXE.exists():
+            raise SystemExit("dist-full/DXA-Desktop.exe 不存在：先 DXA_LOCAL_ASR=1 打包全量版")
+        assets.append(package_full(FULL_EXE, version))
     digest = hashlib.md5(exe.read_bytes()).hexdigest()
     print(f"→ exe MD5 {digest}")
 
@@ -313,8 +342,7 @@ def main() -> int:
         print("已跳过 GitHub Release。")
         return 0
 
-    url = publish_release(version, github_token(),
-                          [zip_path])
+    url = publish_release(version, github_token(), assets)
     print(f"\n完成：{url}")
     return 0
 

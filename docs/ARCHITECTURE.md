@@ -1,4 +1,4 @@
-# 架构说明（v2.1.0 轻量版）
+# 架构说明（v2.1.1 · 轻量版 / 全量版）
 
 ## 一句话
 
@@ -6,8 +6,10 @@
 模型与语音识别走 HTTP 调**你配置的在线服务**（也支持本机 Ollama 等兼容实现）。
 没有第二个进程，没有服务端，没有数据库服务器。
 
-v2.1.0 与 v2.0.0 的唯一架构差别：**把本地推理运行时（faster-whisper / ctranslate2 /
-onnxruntime / numpy / Pillow）移出了安装包**，exe 从 113MB 降到 15MB。识别改用
+v2.1.x 与 v2.0.0 的唯一架构差别：**把本地推理运行时（faster-whisper / ctranslate2 /
+onnxruntime / numpy / Pillow）移出了默认安装包**，exe 从 113MB 降到 15.6MB；
+需要离线识别的人可以打全量版（`DXA_LOCAL_ASR=1`，113MB），代码路径完全相同，
+区别只在有没有把 `faster_whisper` 及其原生库收进包里。识别改用
 OpenAI 兼容的 `/audio/transcriptions`；如果运行环境里恰好装了 faster-whisper，
 `asr_engine=auto` 会优先用本地模型，行为与从前一致。
 

@@ -89,8 +89,13 @@ def run() -> int:
         local_mb = probe_local.model_size_mb if probe_local.model_present else 0.0
     except Exception:  # noqa: BLE001 - 仅用于打印，不影响后续自检
         local_ready = False
-    log.emit(f"语音识别：{settings.get('asr_engine')}｜本地模型 {model_size}"
-             f"（{'已内置' if local_ready else '未内置'}，权重{'%.0f MB' % local_mb if local_mb else '未下载'}）"
+    if local_ready:
+        local_note = f"已内置，权重{'%.0f MB' % local_mb if local_mb else '未下载（首次识别会下载）'}"
+    elif local_mb:
+        local_note = f"未内置；数据目录里另有 {local_mb:.0f} MB 权重，换全量版即可用"
+    else:
+        local_note = "未内置"
+    log.emit(f"语音识别：{settings.get('asr_engine')}｜本地模型 {model_size}（{local_note}）"
              f"｜在线地址：{settings.get('asr_base') or '（跟随大模型）'}")
     log.emit("")
 
