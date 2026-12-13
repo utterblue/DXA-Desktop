@@ -194,6 +194,14 @@ def package_full(exe: Path, version: str) -> Path:
     return zip_path
 
 
+def exe_size_mb(path: Path, fallback: str) -> str:
+    """发布正文里的体积取自实际文件，缺失时用兜底值。"""
+    try:
+        return f"{path.stat().st_size / 1048576:.1f}"
+    except OSError:
+        return fallback
+
+
 def changelog_body(version: str) -> str:
     path = ROOT / "docs" / "CHANGELOG.md"
     body = ""
@@ -204,21 +212,36 @@ def changelog_body(version: str) -> str:
         if hit:
             body = hit.group(1).strip().rstrip("-").strip()
     head = f"## DXA v{version}\n\n"
+    light_mb = exe_size_mb(ROOT / "dist" / "DXA-Desktop.exe", "16")
+    full_mb = exe_size_mb(FULL_EXE, "57")
     install = (
         "\n\n---\n\n"
-        "### 下载与安装\n\n"
-        "两个包功能相同，只差「本地识别要不要内置」：\n\n"
-        f"- **轻量版** `DXA-Desktop-v{version}.zip`（约 15 MB）：语音识别走你填的在线 "
-        "`/audio/transcriptions`。\n"
-        f"- **全量版** `DXA-Desktop-v{version}-full.zip`（约 113 MB）：内置 faster-whisper，"
-        "可完全离线识别，录音不出本机；设置 → 语音 里有「下载/检查模型」按钮。\n"
-        "- **运行前提**：一个兼容 OpenAI 的在线服务（地址 + 模型名 + API Key，填在「设置 → 模型」）。"
-        "语音识别可跟随同一服务；该服务不做识别（`/audio/transcriptions` 返回 404）时用全量版。\n"
+        "### 怎么开始\n\n"
+        "1. 下载下面的 zip，解压到一个固定目录（例如 `C:\\Apps\\DXA-Desktop`），双击 `DXA-Desktop.exe`。\n"
+        "   首次可能弹「Windows 已保护你的电脑」：点「更多信息 → 仍要运行」即可。\n"
+        "2. 右上「更多 ▾ → 设置 → 模型」：填服务地址（如 `https://api.deepseek.com/v1`）、"
+        "模型名（如 `deepseek-chat`）、API Key，点「测试连接」，出现模型列表就通了。\n"
+        "3. 「设置 → 语音」识别方式保持 `auto`；在线识别地址留空表示跟随大模型服务。\n"
+        "4. 点麦克风、按 `Alt+V` 或直接打字回车开始说话。关窗口只是最小化到任务栏，"
+        "退出用「更多 ▾ → 退出 DXA」。\n\n"
+        "### 两个包怎么选\n\n"
+        "功能完全一样，只差「本地识别要不要内置」：\n\n"
+        f"- **轻量版** `DXA-Desktop-v{version}.zip`（约 {light_mb} MB）：语音识别走你填的在线 "
+        "`/audio/transcriptions`，要求该服务支持识别。\n"
+        f"- **全量版** `DXA-Desktop-v{version}-full.zip`（约 {full_mb} MB）：内置 faster-whisper，"
+        "断网也能说话、录音不出本机；首次识别自动下载约 150 MB 模型，"
+        "「设置 → 语音」里有「下载/检查模型」按钮。\n"
+        "- 两个包共用同一份配置（`%USERPROFILE%\\.dxa-desktop`），可以并存、随时换。\n\n"
+        "### 出问题先看\n\n"
         "- **自检**：`DXA-Desktop.exe --selftest`，结果写在 "
-        "`%USERPROFILE%\\.dxa-desktop\\selftest.log`。\n"
-        "- **数据位置**：`%USERPROFILE%\\.dxa-desktop`（配置、SQLite、识别模型缓存），"
-        "两个包共用；删除该目录即恢复初始状态。\n"
-    ).format(version=version)
+        "`%USERPROFILE%\\.dxa-desktop\\selftest.log`，哪项不通会写明原因。\n"
+        "- **识别报 404**：你填的服务只做对话、不支持识别 —— 换全量版，或另填一个支持 "
+        "`/audio/transcriptions` 的地址。\n"
+        "- **想恢复出厂**：删掉整个 `%USERPROFILE%\\.dxa-desktop` 目录"
+        "（含配置、数据库、识别模型缓存）。\n\n"
+        "更多说明见仓库 [README](https://github.com/{owner}/{repo}#readme)，"
+        "以及包内的 `使用说明.txt`。\n"
+    ).format(version=version, owner=remote_repo()[0], repo=remote_repo()[1])
 
     return head + (body or "该版本暂无详细变更说明。") + install
 
