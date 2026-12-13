@@ -97,6 +97,11 @@ def run() -> int:
         local_note = "未内置"
     log.emit(f"语音识别：{settings.get('asr_engine')}｜本地模型 {model_size}（{local_note}）"
              f"｜在线地址：{settings.get('asr_base') or '（跟随大模型）'}")
+    try:
+        import dpi
+        log.emit(f"界面：{dpi.describe()}")
+    except Exception as exc:  # noqa: BLE001 - 只用于排查显示问题，不影响自检结论
+        log.emit(f"界面：DPI 探测失败（{type(exc).__name__}: {exc}）")
     log.emit("")
 
     log.probe("数据目录可写", lambda: _write_probe(Path(data_dir())))

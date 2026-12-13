@@ -31,6 +31,7 @@ if str(BASE_DIR) not in sys.path:
 import version  # noqa: E402
 import audio  # noqa: E402
 import dialogs  # noqa: E402
+import dpi  # noqa: E402
 import hotkeys  # noqa: E402
 import media  # noqa: E402
 import store  # noqa: E402
@@ -64,8 +65,10 @@ INTENT_LABEL = {
 
 
 class DxaApp:
-    def __init__(self, root: Tk):
+    def __init__(self, root: Tk, scale: float = 1.0):
         self.root = root
+        # 高 DPI 缩放比（96 DPI = 1.0）：窗口/阈值换算都用它，测试里传 1.0 即老行为
+        self.scale = float(scale or 1.0)
         self.cfg = store.load_config()
         # 单机版：没有服务端，数据直接落到本机 core（SQLite + 本地模型）
         self.api = LocalApi()
@@ -102,9 +105,11 @@ class DxaApp:
         root.title(f"小爱桌面助手 · DXA v{CLIENT_VERSION}")
         # 记住上次的窗口大小；没有记录时给一个更紧凑的默认值（原来 820x580 太大）。
         # minsize 放到 360x300：真正限制缩放的应该是布局，而不是一个写死的下限。
+        # 两者都按 self.scale 等比放大：150% 屏上窗口的物理尺寸与 100% 屏视觉一致。
         remembered = str(self.cfg.get("win_size") or "")
-        root.geometry(remembered if re.fullmatch(r"\d{3,4}x\d{3,4}", remembered) else "720x520")
-        root.minsize(360, 300)
+        root.geometry(remembered if re.fullmatch(r"\d{3,4}x\d{3,4}", remembered)
+                      else dpi.size_box(720, 520, self.scale))
+        root.minsize(dpi.px(360, self.scale), dpi.px(300, self.scale))
         root.configure(bg=BG)
         root.bind("<Configure>", self._on_resize)
         root.attributes("-topmost", bool(self.cfg.get("topmost", True)))
@@ -160,16 +165,19 @@ class DxaApp:
             return
         self._last_width = width
         # 阈值按“藏起来最不心疼”的顺序排：建议词 > 停止/重播 > 城市 > 模型名
-        self._toggle_pack(self.suggest_row, width >= 440, side="top", fill=X,
+        # 阈值本身也是 96 DPI 下量出来的，按同一比例换算，否则高 DPI 下会提前收起控件
+        self._toggle_pack(self.suggest_row, width >= dpi.px(440, self.scale), side="top", fill=X,
                           padx=16, pady=(2, 0), before=self.media_bar)
         for button in (getattr(self, "stop_btn", None), getattr(self, "replay_btn", None)):
             if button is not None:
-                self._toggle_pack(button, width >= 560, side=LEFT, padx=(6, 0), ipady=4)
+                self._toggle_pack(button, width >= dpi.px(560, self.scale),
+                                  side=LEFT, padx=(6, 0), ipady=4)
         if hasattr(self, "status_city"):
-            self._toggle_pack(self.status_city, width >= 470, side=LEFT, padx=4)
+            self._toggle_pack(self.status_city, width >= dpi.px(470, self.scale),
+                              side=LEFT, padx=4)
         if hasattr(self, "model_label"):
-            self._toggle_pack(self.model_label, width >= 600, side=RIGHT, padx=4,
-                              after=self.pin_btn)
+            self._toggle_pack(self.model_label, width >= dpi.px(600, self.scale),
+                              side=RIGHT, padx=4, after=self.pin_btn)
 
     def post(self, callback) -> None:
         """把 UI 更新投递到主线程执行（工作线程禁止直接操作 Tk）。"""
@@ -1015,12 +1023,13 @@ def main() -> None:
         # 窗口程序没有控制台：把模型/识别/合成的探测结果写进文件，便于排查打包问题
         import selftest
         sys.exit(selftest.run())
+    # 必须在 Tk() 之前声明 DPI 感知，否则 Tk 只能拿到 96 DPI 的虚拟坐标，
+    # 界面画好后被 Windows 整窗位图放大，中文字就发虚。
+    aware = dpi.enable_dpi_awareness()
     root = Tk()
-    try:
-        root.tk.call("tk", "scaling", 1.2)
-    except Exception:  # noqa: BLE001
-        pass
-    app = DxaApp(root)
+    scale = dpi.detect_scale(root)
+    dpi.apply_scaling(root, scale)
+    app = DxaApp(root, scale)
     app._start_wake_loop()
     root.mainloop()
 

@@ -14,6 +14,7 @@ from tkinter import (
 )
 
 import audio
+import dpi
 import hotkeys
 from api import ApiError
 
@@ -36,6 +37,8 @@ def _dialog(app, title: str, width: int, height: int) -> Toplevel:
     win.configure(bg=BG)
     win.transient(app.root)
     win.resizable(False, False)
+    # 宽高按当前 DPI 等比放大；再按屏幕留余量，避免 150% 屏上固定高度的弹窗超出屏幕
+    width, height = dpi.clamp_to_screen(win, dpi.px(width), dpi.px(height))
     _center(win, width, height)
     return win
 
@@ -45,7 +48,7 @@ def _title(win, text: str, sub: str = "") -> None:
           font=("Microsoft YaHei", 13, "bold")).pack(anchor="w", padx=22, pady=(18, 2))
     if sub:
         Label(win, text=sub, bg=BG, fg=MUTED, font=("Microsoft YaHei", 9),
-              wraplength=420, justify="left").pack(anchor="w", padx=22, pady=(0, 10))
+              wraplength=dpi.px(420), justify="left").pack(anchor="w", padx=22, pady=(0, 10))
 
 
 def _field(win, label: str, value: str = "", show: str = "", width: int = 26) -> Entry:
@@ -248,7 +251,7 @@ def open_city_picker(app, parent_win, current: CityField, on_done) -> None:
     city_cb = combo_row("城市")
     dist_cb = combo_row("县 / 区")
     preview = Label(win, text="未选择", bg=BG, fg=MUTED, font=("Microsoft YaHei", 8),
-                    anchor="w", wraplength=520, justify="left")
+                    anchor="w", wraplength=dpi.px(520), justify="left")
     preview.pack(fill=X, padx=22, pady=(8, 0))
 
     results: list = []
@@ -419,7 +422,7 @@ def open_city_picker(app, parent_win, current: CityField, on_done) -> None:
 
 def _hint(parent, text: str, color: str = MUTED) -> Label:
     label = Label(parent, text=text, bg=BG, fg=color, font=("Microsoft YaHei", 8),
-                  wraplength=500, justify="left", anchor="w")
+                  wraplength=dpi.px(500), justify="left", anchor="w")
     label.pack(fill=X, padx=22, pady=(0, 2))
     return label
 
@@ -585,7 +588,7 @@ def open_settings(app) -> None:
     status_row.pack(fill=X, padx=22, pady=(0, 2))
     status_text, status_color = local_state()
     status_label = Label(status_row, text=status_text, bg=BG, fg=status_color,
-                         font=("Microsoft YaHei", 8), wraplength=430, justify="left",
+                         font=("Microsoft YaHei", 8), wraplength=dpi.px(430), justify="left",
                          anchor="w")
     status_label.pack(side=LEFT, fill=X, expand=True)
 
@@ -797,7 +800,7 @@ def open_mic_check(app) -> None:
     listbox.pack(fill=X, padx=22, pady=(2, 8))
 
     result = Label(win, text="尚未测试。", bg=BG, fg=MUTED, font=("Microsoft YaHei", 9),
-                   wraplength=520, justify="left", anchor="w")
+                   wraplength=dpi.px(520), justify="left", anchor="w")
     result.pack(fill=X, padx=22)
 
     busy = {"flag": False}

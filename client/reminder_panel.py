@@ -10,6 +10,7 @@ from tkinter import (
 )
 
 import dialogs
+import dpi
 import store
 from api import ApiError
 
@@ -152,11 +153,11 @@ def _show_reminder(app, item: dict) -> None:
     win.title("DXA 提醒")
     win.configure(bg=CARD)
     win.attributes("-topmost", True)
-    win.geometry("360x180")
+    win.geometry(dpi.size_box(360, 180))
     Label(win, text="⏰ 时间到了", bg=CARD, fg=ACCENT,
           font=("Microsoft YaHei", 12, "bold")).pack(pady=(18, 6))
     Label(win, text=item.get("text", ""), bg=CARD, fg="#111827",
-          font=("Microsoft YaHei", 11), wraplength=320).pack(pady=6)
+          font=("Microsoft YaHei", 11), wraplength=dpi.px(320)).pack(pady=6)
 
     def snooze() -> None:
         try:
