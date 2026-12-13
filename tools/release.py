@@ -187,13 +187,17 @@ def changelog_body(version: str) -> str:
     install = (
         "\n\n---\n\n"
         "### 下载与安装\n\n"
-        f"- **Windows 客户端**：`DXA-Desktop-v{version}.zip`（解压后双击 `DXA-Desktop.exe`）\n"
+        "两个包功能相同，只差「本地识别要不要内置」：\n\n"
+        f"- **轻量版** `DXA-Desktop-v{version}.zip`（约 15 MB）：语音识别走你填的在线 "
+        "`/audio/transcriptions`。\n"
+        f"- **全量版** `DXA-Desktop-v{version}-full.zip`（约 113 MB）：内置 faster-whisper，"
+        "可完全离线识别，录音不出本机；设置 → 语音 里有「下载/检查模型」按钮。\n"
         "- **运行前提**：一个兼容 OpenAI 的在线服务（地址 + 模型名 + API Key，填在「设置 → 模型」）。"
-        "不再需要装 Ollama，也不需要下载本地识别模型。\n"
+        "语音识别可跟随同一服务；该服务不做识别（`/audio/transcriptions` 返回 404）时用全量版。\n"
         "- **自检**：`DXA-Desktop.exe --selftest`，结果写在 "
         "`%USERPROFILE%\\.dxa-desktop\\selftest.log`。\n"
-        "- **数据位置**：`%USERPROFILE%\\.dxa-desktop`（配置、SQLite），"
-        "删除该目录即恢复初始状态。\n"
+        "- **数据位置**：`%USERPROFILE%\\.dxa-desktop`（配置、SQLite、识别模型缓存），"
+        "两个包共用；删除该目录即恢复初始状态。\n"
     ).format(version=version)
 
     return head + (body or "该版本暂无详细变更说明。") + install
