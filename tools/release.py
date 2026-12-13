@@ -211,8 +211,11 @@ def changelog_body(version: str) -> str:
         "\n\n---\n\n"
         "### 下载与安装\n\n"
         f"- **Windows 客户端**：`DXA-Desktop-v{version}.zip`（解压后双击 `DXA-Desktop.exe`）\n"
-        "- **运行前提**：本机已装 Ollama 或任意 OpenAI 兼容模型服务；"
-        "语音识别可选安装 faster-whisper。\n"
+        "- **运行前提**：本机已装 Ollama 或任意 OpenAI 兼容模型服务"
+        "（默认地址 `http://127.0.0.1:11434/v1`）。语音识别已内置，无需另装依赖；"
+        "首次识别会下载约 150MB 的 base 模型。\n"
+        "- **自检**：`DXA-Desktop.exe --selftest`，结果写在 "
+        "`%USERPROFILE%\\.dxa-desktop\\selftest.log`。\n"
         "- **数据位置**：`%USERPROFILE%\\.dxa-desktop`（配置、SQLite、模型缓存），"
         "删除该目录即恢复初始状态。\n"
     ).format(version=version)
