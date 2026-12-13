@@ -21,11 +21,19 @@ for _path in (ROOT, ROOT / "client"):
 @pytest.fixture()
 def app(tmp_path, monkeypatch):
     monkeypatch.setenv("DXA_DATA_DIR", str(tmp_path / "data"))
+    # 别的用例会替换 tkinter 为哑对象，这里确保换成真的，并重载依赖它的界面模块
+    for name in [n for n in sys.modules if n == "tkinter" or n.startswith("tkinter.")]:
+        sys.modules.pop(name, None)
     try:
         from tkinter import Tk
     except Exception:  # noqa: BLE001 - 无 Tk 的环境直接跳过
         pytest.skip("当前环境没有 Tkinter")
 
+    import importlib
+
+    for name in ("reminder_panel", "dialogs", "dxa_client"):
+        if name in sys.modules:
+            importlib.reload(sys.modules[name])
     import dxa_client
 
     try:
