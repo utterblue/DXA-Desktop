@@ -141,6 +141,14 @@ DXA-Desktop.exe --selftest
 所以即使某项让进程崩掉，日志也会停在崩溃点之前。若要排查原生库崩溃，
 同目录下的 `selftest-crash.log` 会记录 faulthandler 抓到的 C 层栈。
 
+自检的最后一项要连真模型，没装 Ollama 时会记“跳过”。想确认**整条语音链路**
+（说话 → 识别 → 模型 → 播报 → 落库）是通的，可以跑这个——它自己起一个只会回固定一句话的
+本地假模型服务，不依赖任何外部运行时：
+
+```bash
+.venv\Scripts\python tools/e2e_voice.py            # --text "你想测的话"，--keep 留现场
+```
+
 ## 路线图
 
 - [ ] 天气与路况（需要确定数据源与 Key 策略）
