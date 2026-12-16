@@ -42,6 +42,9 @@ DEFAULTS: dict[str, Any] = {
     "city": "",
     "district": "",
     "city_code": "",
+    # 天气：默认内置 Open-Meteo（免 Key）；qweather = 和风天气，需填 Key 与 API Host
+    "weather_source": "builtin",
+    "weather_host": "",
 }
 
 
@@ -79,7 +82,7 @@ class Settings:
                 return
             if isinstance(raw, dict):
                 for key, value in raw.items():
-                    if key in DEFAULTS or key.startswith("llm_key"):
+                    if key in DEFAULTS or key.startswith(("llm_key", "weather_key")):
                         self._data[key] = value
                 # v2.0 的 asr_model 存的是 whisper 规格（base/small…），v2.1 起这个键改用
                 # 在线模型名，本地规格挪到 asr_model_size。老配置要搬一次，否则会拿着
@@ -124,9 +127,18 @@ class Settings:
     def set_llm_key(self, value: str) -> None:
         self.set("llm_key", secrets.protect(value.strip()))
 
+    @property
+    def weather_key(self) -> str:
+        return secrets.unprotect(str(self._data.get("weather_key", "")))
+
+    def set_weather_key(self, value: str) -> None:
+        self.set("weather_key", secrets.protect(value.strip()))
+
     def public_view(self) -> dict[str, Any]:
         """给界面看的版本：Key 打码，不泄露到日志/截图里。"""
         data = self.as_dict()
         data["llm_key"] = secrets.mask(self.llm_key)
         data["llm_key_set"] = bool(self.llm_key)
+        data["weather_key"] = secrets.mask(self.weather_key)
+        data["weather_key_set"] = bool(self.weather_key)
         return data

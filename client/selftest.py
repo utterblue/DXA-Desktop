@@ -175,15 +175,22 @@ def run() -> int:
 
     log.probe("大模型服务", llm_probe, optional=True)
 
-    total = 6
+    def weather_probe() -> str:
+        from core import weather
+        report = weather.get_weather(settings, days=1, timeout=5, use_cache=False)
+        return weather.brief(report)
+
+    log.probe("天气数据源", weather_probe, optional=True)
+
+    total = 7
     log.emit("")
     tail = f"合计 {log.passed}/{total} 项通过"
     if log.skipped:
         tail += f"，{log.skipped} 项跳过"
     log.emit(tail)
     if log.skipped:
-        log.emit("提示：大模型/语音识别跳过，通常是没填服务地址或服务没启动；"
-                 "文字聊天不依赖这两项。")
+        log.emit("提示：大模型/语音识别/天气跳过，通常是没填服务地址、没选城市或网络不通；"
+                 "文字聊天不依赖这些项。")
     if not tts_ok:
         log.emit("提示：语音合成失败时请检查 PowerShell 是否可用（SAPI 依赖它）。")
     return 0 if log.passed >= total - log.skipped else 2

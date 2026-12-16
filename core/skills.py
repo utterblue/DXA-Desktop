@@ -10,6 +10,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Optional
 
+from . import weather
+
 WEEKDAYS = ["星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日"]
 
 
@@ -133,7 +135,109 @@ def _clean(text: str) -> str:
     return body
 
 
-def route(text: str, store, now: Optional[datetime] = None) -> Optional[SkillResult]:
+# ---------- 天气播报文案：数字、口语化，不交给大模型编 ----------
+
+def _deg(value: Optional[float]) -> str:
+    n = int(round(float(value)))
+    return f"零下 {abs(n)}" if n < 0 else str(n)
+
+
+def _is_rainy(day: Optional[weather.Daily], report: weather.Weather) -> bool:
+    if day is not None:
+        if any(word in (day.text or "") for word in ("雨", "雪", "雷", "阵雨", "冰雹")):
+            return True
+        if day.precip_prob is not None and day.precip_prob >= 50:
+            return True
+        if day.precip is not None and day.precip > 0:
+            return True
+    return any(word in (report.text or "") for word in ("雨", "雪", "雷"))
+
+
+def _comfort_tip(low: Optional[float], high: Optional[float]) -> str:
+    if low is None or high is None:
+        return ""
+    if low <= 0:
+        return "很冷，注意保暖"
+    if low <= 10:
+        return "早晚偏凉，注意添衣"
+    if high >= 32:
+        return "天气炎热，注意防暑"
+    return ""
+
+
+def _weather_reply(compact: str, settings, now: datetime) -> SkillResult:
+    day_index = 2 if "后天" in compact else 1 if "明天" in compact else 0
+    whole_range = bool(re.search(r"(未来|这几天|三天|几天|接下来)", compact))
+    asks_rain = bool(re.search(r"(下雨|下雪|带伞|雨伞|雨具)", compact))
+    days = 3 if whole_range else max(1, day_index + 1)
+    try:
+        report = weather.get_weather(settings, days=days)
+    except weather.WeatherError as exc:
+        return SkillResult(f"{exc}", "weather_error",
+                           suggestions=["打开设置"])
+
+    city = report.city or "你那儿"
+    day = report.daily[day_index] if day_index < len(report.daily) else (
+        report.daily[0] if report.daily else None)
+
+    if whole_range and report.daily:
+        parts = []
+        for i, item in enumerate(report.daily[:3]):
+            name = ("今天", "明天", "后天")[i]
+            span = ""
+            if item.temp_min is not None and item.temp_max is not None:
+                span = f" {_deg(item.temp_min)} 到 {_deg(item.temp_max)} 度"
+            parts.append(f"{name}{item.text}{span}")
+        text = f"{city}未来三天：" + "；".join(parts) + "。"
+    else:
+        day_name = ("今天", "明天", "后天")[day_index] if day_index < 3 else "今天"
+        head = f"{city}{day_name}{day.text if day else report.text}"
+        bits: list[str] = []
+        if day_index == 0:
+            if report.temp is not None:
+                bits.append(f"现在 {_deg(report.temp)} 度")
+            if (report.feels_like is not None and report.temp is not None
+                    and abs(report.feels_like - report.temp) >= 2):
+                bits.append(f"体感 {_deg(report.feels_like)} 度")
+        if day is not None and day.temp_min is not None and day.temp_max is not None:
+            bits.append(f"气温 {_deg(day.temp_min)} 到 {_deg(day.temp_max)} 度")
+        prob = day.precip_prob if day is not None else report.precip_prob
+        if prob is not None and prob >= 10:
+            bits.append(f"降水概率 {prob}%")
+        if (day is not None and day.precip is not None and day.precip > 0
+                and prob is None):
+            bits.append(f"预计降水 {day.precip:g} 毫米")
+        text = head + ("，" + "，".join(bits) if bits else "") + "。"
+
+        rainy = _is_rainy(day, report)
+        if asks_rain:
+            kind = "下雪" if ("雪" in compact and "雨" not in compact) else "下雨"
+            if rainy:
+                text = text[:-1] + f"，有可能{kind}，出门记得带伞。"
+            else:
+                text = text[:-1] + f"，基本不会{kind}。"
+        elif rainy:
+            text = text[:-1] + "，出门记得带伞。"
+        elif day is not None:
+            tip = _comfort_tip(day.temp_min, day.temp_max)
+            if tip:
+                text = text[:-1] + "，" + tip + "。"
+
+    if report.stale:
+        if report.age_minutes > 0:
+            text += f"（天气数据是 {report.age_minutes} 分钟前的，刚才没连上天气服务）"
+        else:
+            text += "（刚才没连上天气服务，这是上一次的天气数据）"
+    return SkillResult(text, "weather", suggestions=["明天天气怎么样"])
+
+
+_WEATHER_RE = re.compile(
+    r"(天气|气温|下雨|下雪|带伞|雨伞|冷不冷|热不热|刮风|风大|空气质量|雾霾|"
+    r"(今天|明天|后天|现在|外面).{0,4}(多少度|几度))"
+)
+
+
+def route(text: str, store, now: Optional[datetime] = None, settings=None) -> Optional[SkillResult]:
     question = (text or "").strip()
     if not question:
         return None
@@ -222,12 +326,14 @@ def route(text: str, store, now: Optional[datetime] = None) -> Optional[SkillRes
     # ---------- 自我介绍 ----------
     if re.search(r"(你是谁|你叫什么|你能做什么|会什么)", compact):
         return SkillResult("我是 DXA 单机版，跑在你这台电脑上的语音助手：可以聊天、回答、"
-                           "设提醒、记备忘，模型和语音都在本机，不经过任何服务器。", "about",
-                           suggestions=["现在几点", "10 分钟后提醒我休息"])
+                           "设提醒、记备忘、查天气，模型和语音都在本机，不经过任何服务器。",
+                           "about",
+                           suggestions=["现在几点", "今天天气怎么样"])
 
-    # ---------- 天气：单机版未内置气象数据源 ----------
-    if "天气" in compact:
-        return SkillResult("单机版还没有接入天气数据源，这一项留到下一版；"
-                           "现在问我时间、提醒和备忘都可以。", "weather_missing")
+    # ---------- 天气：确定性技能优先，不让大模型编温度 ----------
+    if _WEATHER_RE.search(compact):
+        if settings is None:
+            return SkillResult("天气要先在设置里选好城市。", "weather_error")
+        return _weather_reply(compact, settings, now)
 
     return None

@@ -12,7 +12,7 @@ from typing import Any, Optional
 import version
 from api import ApiError
 
-from core import regions
+from core import regions, weather
 from core.asr import ASRError, OnlineRecognizer, Recognizer, SpeechRecognizer, wav_duration
 from core.db import Store
 from core.engine import Engine, EngineError
@@ -91,6 +91,7 @@ class LocalApi:
             self._engine = None
             self._recognizer = None
             self._speaker = None
+        weather.clear_cache()  # 城市/数据源/Key 可能变了，旧缓存不再可信
 
     # ------------------------------------------------------------------
     # 状态

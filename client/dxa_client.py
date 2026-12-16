@@ -61,7 +61,8 @@ INTENT_LABEL = {
     "reminder_help": "提醒帮助", "alarm": "闹钟", "countdown": "倒计时",
     "memo": "备忘", "memo_list": "备忘列表",
     "memo_done": "备忘完成", "memo_help": "备忘帮助", "custom_skill": "技能",
-    "qa": "问答", "about": "介绍", "weather_missing": "天气", "media": "媒体",
+    "qa": "问答", "about": "介绍", "weather": "天气", "weather_help": "天气",
+    "weather_error": "天气", "media": "媒体",
 }
 
 

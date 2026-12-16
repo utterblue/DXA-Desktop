@@ -452,7 +452,7 @@ TTS_VOICES = [
 
 
 def open_settings(app) -> None:
-    """单机版设置：模型 / 语音 / 界面三页，全部写本机文件，不访问网络。"""
+    """单机版设置：模型 / 语音 / 界面 / 天气四页，全部写本机文件；只有点「测试」才联网。"""
     settings = app.api.settings
     win = _dialog(app, "设置", 620, 720)
     _title(win, "设置", f"全部保存在本机：{settings.path}")
@@ -464,9 +464,11 @@ def open_settings(app) -> None:
     model_page = Frame(nb, bg=BG)
     voice_page = Frame(nb, bg=BG)
     ui_page = Frame(nb, bg=BG)
+    weather_page = Frame(nb, bg=BG)
     nb.add(model_page, text="  模型  ")
     nb.add(voice_page, text="  语音  ")
     nb.add(ui_page, text="  界面  ")
+    nb.add(weather_page, text="  天气  ")
 
     # ------------------------------------------------------------------
     # 模型
@@ -675,6 +677,66 @@ def open_settings(app) -> None:
             width=12).pack(side=LEFT, padx=8)
 
     # ------------------------------------------------------------------
+    # 天气
+    # ------------------------------------------------------------------
+    w_source = _combo_row(weather_page, "数据源", ["builtin", "qweather"],
+                          str(settings.get("weather_source") or "builtin"))
+    _hint(weather_page, "builtin = 内置 Open-Meteo，免 Key、打开就能用；"
+                        "qweather = 和风天气，需要填 Key（免费额度以官网为准）。"
+                        "城市在「界面」页选择，天气按所选城市的区县经纬度查询，结果缓存 10 分钟。")
+    w_host_e = _field(weather_page, "和风 Host", str(settings.get("weather_host") or ""))
+    _hint(weather_page, "和风账号若给了项目专属 API Host（形如 https://xxx.qweatherapi.com），填这里；"
+                        "留空用 https://devapi.qweather.com。")
+    w_key_e = _field(weather_page, "和风 Key", show="*")
+    w_state = settings.public_view()
+    w_key_hint = _hint(weather_page, ("已保存：" + w_state["weather_key"]) if w_state["weather_key_set"]
+                       else "仅 qweather 源需要；Key 加密保存在本机，留空表示保持现状。")
+    w_result = _hint(weather_page, "点「测试天气」用当前填的值查一次（无需先保存；"
+                                   "城市以「界面」页当前选择为准）。")
+    w_busy = {"flag": False}
+
+    def test_weather() -> None:
+        if w_busy["flag"]:
+            return
+        w_busy["flag"] = True
+        w_result.configure(text="正在查询天气…", fg="#d97706")
+        source = w_source.get().strip() or "builtin"
+        key = w_key_e.get().strip() or settings.weather_key
+        host = w_host_e.get().strip()
+
+        def worker() -> None:
+            from core import weather as weather_mod
+            try:
+                report = weather_mod.get_weather(
+                    settings, days=1, timeout=5, use_cache=False,
+                    source=source, key=key, host=host,
+                    city_code=city.code or "", city_name=city.label)
+                message, color = weather_mod.brief(report), "#059669"
+            except weather_mod.WeatherError as exc:
+                message, color = f"查询失败：{exc}", "#dc2626"
+            except Exception as exc:  # noqa: BLE001 - 测试按钮要如实显示原因
+                message, color = f"查询失败：{type(exc).__name__}: {str(exc)[:120]}", "#dc2626"
+
+            def apply() -> None:
+                w_busy["flag"] = False
+                w_result.configure(text=message, fg=color)
+
+            app.post(apply)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    w_actions = Frame(weather_page, bg=BG)
+    w_actions.pack(fill=X, padx=22, pady=(6, 0))
+    _button(w_actions, "测试天气", test_weather, primary=True, width=11).pack(side=LEFT)
+
+    def clear_weather_key() -> None:
+        settings.set_weather_key("")
+        w_key_e.delete(0, END)
+        w_key_hint.configure(text="已清除本机保存的和风天气 Key。", fg="#059669")
+
+    _button(w_actions, "清除已存 Key", clear_weather_key, width=12).pack(side=LEFT, padx=8)
+
+    # ------------------------------------------------------------------
     # 保存
     # ------------------------------------------------------------------
     def save() -> None:
@@ -717,9 +779,13 @@ def open_settings(app) -> None:
             tts_voice=voice_e.get().strip() or "zh-CN-XiaoxiaoNeural",
             nickname=nick_e.get().strip(),
             city=city_label, city_code=city.code or "",
+            weather_source=w_source.get().strip() or "builtin",
+            weather_host=w_host_e.get().strip(),
         )
         if key_e.get().strip():
             settings.set_llm_key(key_e.get().strip())
+        if w_key_e.get().strip():
+            settings.set_weather_key(w_key_e.get().strip())
         app.cfg.update({
             "wake_enabled": bool(wake_var.get()),
             "wake_word": wake_e.get().strip() or "小爱同学",

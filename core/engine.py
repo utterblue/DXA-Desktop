@@ -72,7 +72,7 @@ class Engine:
             return self._finish(question, answer, "skill", conversation_id, speaker, started)
 
         # 2) 内置技能
-        result = skills.route(question, self.store)
+        result = skills.route(question, self.store, settings=self.settings)
         if result:
             payload = self._finish(question, result.text, result.intent, conversation_id,
                                    speaker, started)
