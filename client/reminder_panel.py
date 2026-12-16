@@ -143,6 +143,13 @@ def _poll_reminders(app) -> None:
 
 
 def _show_reminder(app, item: dict) -> None:
+    # 到点即算完成：先把状态落成 done 再刷新列表。
+    # 以前没任何人调用 Store.finish_reminder，所以条目永远停在 pending，
+    # 下一次轮询还会把它当“待触发”再取出来。
+    try:
+        app.api.finish_reminder(item["id"])
+    except Exception:  # noqa: BLE001 - 标记失败不能挡住提醒本身
+        pass
     app.refresh_reminders()
     if winsound is not None:
         try:
@@ -166,6 +173,7 @@ def _show_reminder(app, item: dict) -> None:
             pass
         app._reminder_seen.discard(item["id"])
         win.destroy()
+        app.refresh_reminders()
 
     row = Frame(win, bg=CARD)
     row.pack(pady=10)

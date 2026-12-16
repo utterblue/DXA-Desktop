@@ -571,7 +571,8 @@ def open_settings(app) -> None:
     asr_device = _combo_row(voice_page, "本地识别设备", ["auto", "cpu", "cuda"],
                             str(settings.get("asr_device")))
     _hint(voice_page, "auto = 有本地识别就用本地，否则在线；off 只用打字。"
-                      "在线地址留空 = 跟大模型同一个服务。")
+                      "在线地址留空 = 跟大模型同一个服务。"
+                      "本地模型 base 最快；识别错字多就换 small（约 460 MB，更准也慢些）。")
 
     local_rec = getattr(app.api.recognizer, "local", None)
 
@@ -581,8 +582,8 @@ def open_settings(app) -> None:
         if local_rec.model_present:
             return (f"本机识别就绪：{local_rec.label}，模型 {local_rec.model_size_mb:.0f} MB，"
                     "录音不出本机。", "#059669")
-        return ("本机识别已内置，模型待下载（首次识别自动下约 150 MB，也可点右侧按钮）。",
-                "#d97706")
+        return ("本机识别已内置，模型待下载（首次识别自动下；base 约 150 MB、"
+                "small 约 460 MB，也可点右侧按钮）。", "#d97706")
 
     status_row = Frame(voice_page, bg=BG)
     status_row.pack(fill=X, padx=22, pady=(0, 2))

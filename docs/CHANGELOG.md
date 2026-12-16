@@ -1,5 +1,54 @@
 # 变更记录
 
+## v2.1.4（2026-12-16）
+
+**修六个使用问题（轻量版 / 全量版同步）：任务栏一排 LAV 图标、关窗收托盘、
+提醒状态一直 pending、停止/重播不听话、本地识别率偏低。**
+
+### 1. 任务栏出现多个「LAV Audio Decoder」图标
+- 根因：MP3 播报走 MCI 的 `mpegvideo`，那其实是 DirectShow，会拉起系统里装的
+  LAV 解码器；每播一段就留一个图标窗口。
+- 修复：新增 `miniaudio`（约 0.3MB）在进程内把 MP3 解成 16bit WAV，再交给 winmm 的
+  `waveaudio` 播放（与第三方滤镜无关）。音量改为解码时写进 PCM 的软件增益
+  （`waveaudio` 不支持 `setaudio volume`）。
+- 旧的 `mpegvideo` 路径只作为「源码环境没装 miniaudio」的兜底保留，发布包里不会走到。
+
+### 2. 关窗要收进右下角托盘
+- 之前只是 `root.iconify()` 进任务栏。新增 `client/tray.py`：纯 ctypes 调
+  `Shell_NotifyIconW`，隐藏窗口 + 独立线程消息循环，不依赖 pystray/Pillow。
+- 左键点图标恢复窗口；右键菜单「显示主界面 / 退出 DXA」；Explorer 重启后自动补图标。
+- 关闭按钮、菜单「最小化到托盘」都走它；退出时先删图标再销毁窗口。
+
+### 3. 提醒到点后状态仍是 pending
+- 根因：`Store.finish_reminder()` 早就有，但全项目没有任何地方调用它，`LocalApi`
+  也没暴露。到点弹窗后条目一直是 pending，还会被下轮轮询重复取出来。
+- 修复：`_show_reminder()` 先把状态置 `done` 再刷新列表；`LocalApi.finish_reminder()`
+  补齐；「5 分钟后提醒」仍会把状态拉回 pending 并推后 due。
+
+### 4. 「停止」按钮只管播报
+- 改为 `stop_all()`：推进回合令牌 `_turn` 作废在途请求；正在聆听就 `recorder.cancel()`；
+  停掉播报/重播；无论处在聆听、识别、思考还是播报阶段，一点就停。
+- 旧回合的识别结果、大模型回答回来后令牌对不上，直接丢弃（不落屏、不播报、不弹窗）。
+
+### 5. 连点「重播」声音叠在一起
+- 根因：重播先 `stop_speaking()` 再 `speak()`，旧 worker 看到 `speaking=True` 又继续播。
+- 修复：每次播报一个序号 `_speak_seq`，旧 worker 与收尾回调发现序号变了就退出；
+  播报进行中再点「重播」直接忽略（不重启、不叠加）。
+
+### 6. 本地识别率偏低
+- `beam_size` 1 → 5（贪心解码错字明显更多）；`condition_on_previous_text=False`、
+  `without_timestamps=True`。
+- 新增领域热词 `ASR_HOTWORDS`（提醒/闹钟/倒计时/备忘等指令词），压同音误识；
+  过小声的录音先做 RMS 归一（不放大静音）。
+- 设置页提示：`base` 最快，错字多可换 `small`（约 460MB，更准也慢些）。
+- 实测（SAPI 合成 5 句）：闹中→闹钟、倒近15分钟→倒计时 五分钟；其余保持不变。
+
+### 测试
+- 新增 `tests/test_client_player.py`（4 项，锁死「MP3 不得走 mpegvideo」）、
+  `tests/test_client_ui.py` 追加 4 项（提醒 done、重播单飞、停止作废在途回答、关窗进托盘）、
+  `test_core_local.py` 追加 4 项（finish/snooze、解码参数、RMS 归一、LocalApi）。
+- 合计 **71 passed**。
+
 ## v2.1.3（2026-12-13）
 
 **高 DPI 适配：125% / 150% 缩放下窗口不再被系统整体拉伸，中文小字变清晰。**

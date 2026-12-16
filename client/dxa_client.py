@@ -32,6 +32,7 @@ import version  # noqa: E402
 import audio  # noqa: E402
 import dialogs  # noqa: E402
 import dpi  # noqa: E402
+import tray  # noqa: E402
 import hotkeys  # noqa: E402
 import media  # noqa: E402
 import store  # noqa: E402
@@ -86,6 +87,12 @@ class DxaApp:
         self._listen_epoch = 0
         self.speaking = False
         self._quitting = False
+        # 「停止」用的回合令牌：每开一轮对话/播放 +1，旧回合的回调回来后发现令牌
+        # 不匹配就直接丢弃（在途的识别/思考/播报都无法真正中断底层请求，只能作废）。
+        self._turn = 0
+        self._speak_seq = 0
+        self._tray = None
+        self._volume_job = None
         self._wake_thread: threading.Thread | None = None
         self._wake_running = False
         self._wake_paused = False
@@ -316,7 +323,7 @@ class DxaApp:
         self.send_btn.pack(side=LEFT, padx=(8, 0), ipady=4)
         self.stop_btn = Button(composer, text="停止", relief="flat", bg="#f3f4f6", fg="#374151",
                                font=("Microsoft YaHei", 9), cursor="hand2",
-                               command=self.stop_speaking)
+                               command=self.stop_all)
         self.stop_btn.pack(side=LEFT, padx=(6, 0), ipady=4)
         self.replay_btn = Button(composer, text="重播", relief="flat", bg="#f3f4f6", fg="#374151",
                                  font=("Microsoft YaHei", 9), cursor="hand2",
@@ -346,7 +353,7 @@ class DxaApp:
         self.menu.add_command(label="上一回答：有帮助", command=lambda: self.feedback(True))
         self.menu.add_command(label="上一回答：没帮助", command=lambda: self.feedback(False))
         self.menu.add_separator()
-        self.menu.add_command(label="最小化到任务栏", command=self.minimize_to_taskbar)
+        self.menu.add_command(label="最小化到托盘", command=self.minimize_to_taskbar)
         self.menu.add_command(label="退出 DXA", command=self.quit_app)
 
     # ------------------------------------------------------------------
@@ -443,14 +450,16 @@ class DxaApp:
         if not self._wait_mic_free():
             self._set_status("麦克风正被唤醒检测占用，请稍后再试", "#d97706")
             return
+        self._turn += 1
+        token = self._turn
         self._listen_epoch += 1
         self.listening = True
         self.mic_btn.configure(text="■", bg="#dc2626", fg="white")
         self._set_status("正在准备麦克风…", "#d97706")
-        started = self.recorder.start(self._on_record_done, max_seconds=15,
-                                      silence_ms=800, auto_stop=True,
-                                      device=self.cfg.get("input_device"),
-                                      open_timeout=6.0)
+        started = self.recorder.start(
+            lambda wav, error, t=token: self._on_record_done(wav, error, t),
+            max_seconds=15, silence_ms=800, auto_stop=True,
+            device=self.cfg.get("input_device"), open_timeout=6.0)
         if not started:
             self.listening = False
             self.mic_btn.configure(text="🎤", bg="#f8fafc", fg="#000000")
@@ -468,8 +477,10 @@ class DxaApp:
         bar = "▁▂▃▄▅▆▇"[:1 + int(level * 6)]
         self.post(lambda: self._set_status(f"正在聆听 {bar * 6}", "#dc2626"))
 
-    def _on_record_done(self, wav: bytes | None, error: str) -> None:
+    def _on_record_done(self, wav: bytes | None, error: str, token: int | None = None) -> None:
         def finish() -> None:
+            if token is not None and token != self._turn:
+                return  # 这一轮已被「停止」作废，录音结果直接丢掉
             self.listening = False
             self._listen_epoch += 1
             self.mic_btn.configure(text="🎤", bg="#f8fafc", fg="#000000")
@@ -483,28 +494,34 @@ class DxaApp:
             self._wake_paused = True
             self._wake_pause_until = time.time() + 60
             self._set_status("正在识别…")
-            threading.Thread(target=self._recognize_worker, args=(wav,), daemon=True).start()
+            threading.Thread(target=self._recognize_worker, args=(wav, token), daemon=True).start()
         self.post(finish)
 
-    def _recognize_worker(self, wav: bytes) -> None:
+    def _recognize_worker(self, wav: bytes, token: int | None = None) -> None:
         try:
             result = self.api.recognize(wav)
             text = (result.get("text") or "").strip()
         except ApiError as exc:
             detail, status = str(exc), exc.status
+            if token is not None and token != self._turn:
+                return
             self.post(self._resume_wake)
             self.post(lambda msg=detail: self._on_voice_error(msg, status))
             return
         except Exception as exc:  # noqa: BLE001
             detail = f"{type(exc).__name__}: {exc}"
+            if token is not None and token != self._turn:
+                return
             self.post(self._resume_wake)
             self.post(lambda msg=detail: self._on_voice_error(msg, 0))
             return
+        if token is not None and token != self._turn:
+            return  # 识别期间按了「停止」：结果丢弃，也不再进入思考
         if not text:
             self.post(self._resume_wake)
             self.post(lambda: self._set_status("没有识别到内容", "#d97706"))
             return
-        self.post(lambda: self._ask(text))
+        self.post(lambda: self._ask(text, token))
 
     def send_text(self) -> None:
         text = self.entry.get().strip()
@@ -517,31 +534,45 @@ class DxaApp:
     # ------------------------------------------------------------------
     # 问答
     # ------------------------------------------------------------------
-    def _ask(self, text: str) -> None:
+    def _ask(self, text: str, token: int | None = None) -> None:
+        if token is not None and token != self._turn:
+            return
+        if token is None:
+            self._turn += 1
+            token = self._turn
         self.suggest_row.pack_forget()
         self.append("user", f"我：{text}\n")
         self._set_status("正在思考…")
         self._wake_paused = True
         self._wake_pause_until = time.time() + 60
-        threading.Thread(target=self._ask_worker, args=(text,), daemon=True).start()
+        threading.Thread(target=self._ask_worker, args=(text, token), daemon=True).start()
 
-    def _ask_worker(self, text: str) -> None:
+    def _ask_worker(self, text: str, token: int) -> None:
         try:
             result = self.api.ask(text, conversation_id=self.conversation_id,
                                   history=self.history[-6:])
         except ApiError as exc:
+            if token != self._turn:
+                return
             # 注意：except ... as exc 在代码块结束时会删掉 exc，延迟回调里再引用会
             # 抛 NameError 并被 UI 队列吞掉，界面就永远停在“正在思考…”。
             error = ApiError(str(exc), exc.status)
             self.post(lambda err=error: self._on_ask_error(text, err))
             return
         except Exception as exc:  # noqa: BLE001 - 任何异常都要让用户看到
+            if token != self._turn:
+                return
             message = f"{type(exc).__name__}: {exc}"
             self.post(lambda msg=message: self._on_ask_error(text, ApiError(msg)))
             return
-        self.post(lambda: self._on_answer(result, text))
+        if token != self._turn:
+            return
+        self.post(lambda: self._on_answer(result, text, token))
 
-    def _on_answer(self, result: dict, text: str) -> None:
+    def _on_answer(self, result: dict, text: str, token: int | None = None) -> None:
+        if token is not None and token != self._turn:
+            return  # 思考期间按了「停止」：答案不落屏也不播报
+        answer = result.get("text", "")
         answer = result.get("text", "")
         self.last_answer = answer
         self.last_log_id = result.get("log_id", "")
@@ -641,9 +672,16 @@ class DxaApp:
             return
         if not hasattr(self, "_tts_player"):
             self._tts_player = audio.AudioPlayer()
+        # 每次播报一个序号：停止或重播后旧 worker 的循环/收尾看到序号变了就自己退出。
+        # 以前只用一个布尔 speaking，重播时旧线程看到 True 会继续播，两段声音叠在一起。
+        self._speak_seq += 1
+        seq = self._speak_seq
         self._speak_done.clear()
         self.speaking = True
         self.stop_btn.configure(bg="#fee2e2", fg="#b91c1c")
+
+        def alive() -> bool:
+            return self.speaking and seq == self._speak_seq
 
         def wait_segment(data: bytes, media_type: str) -> None:
             player = self._tts_player
@@ -651,7 +689,7 @@ class DxaApp:
                 return
             limit = audio.wav_duration(data) if data[:4] == b"RIFF" else 0
             started = time.time()
-            while self.speaking:
+            while alive():
                 length = player.length()
                 position = player.position()
                 if length > 0 and position >= max(0, length - 120):
@@ -673,7 +711,7 @@ class DxaApp:
                     segments = [{"url": "/api/v1/voice/synthesize?text=" +
                                         urllib.parse.quote(text[:300])}]
                 for segment in segments[:6]:
-                    if not self.speaking:
+                    if not alive():
                         break
                     data = self.api.download(segment["url"], timeout=30)
                     if not data:
@@ -683,17 +721,47 @@ class DxaApp:
             except Exception:  # noqa: BLE001
                 pass
             finally:
-                self.post(self._tts_finished)
+                self.post(lambda s=seq: self._tts_finished(s))
 
         threading.Thread(target=worker, daemon=True).start()
 
     def stop_speaking(self) -> None:
+        """只停播报（含重播）：序号一加，旧 worker 与播放同时作废。"""
+        self._speak_seq += 1
         self.speaking = False
         if hasattr(self, "_tts_player"):
             self._tts_player.stop()
-        self._tts_finished()
+        self._tts_finished(None)
 
-    def _tts_finished(self) -> None:
+    def stop_all(self) -> None:
+        """「停止」按钮：聆听 / 识别 / 思考 / 播报（含重播）全流程立即停下。
+
+        在途的 HTTP 与本地推理没法真的杀线程，但回合令牌一变，它们回来也会被丢弃，
+        不会再落屏、播报或弹窗。
+        """
+        self._turn += 1
+        cancelled_something = False
+        if self.listening:
+            self._listen_epoch += 1
+            try:
+                self.recorder.cancel()
+            except Exception:  # noqa: BLE001
+                pass
+            self.listening = False
+            self.mic_btn.configure(text="🎤", bg="#f8fafc", fg="#000000")
+            cancelled_something = True
+        if self.speaking:
+            cancelled_something = True
+        self.stop_speaking()
+        self._set_status("已停止" if cancelled_something else "已停止当前回合",
+                         "#64748b")
+        if not self.listening:
+            self._resume_wake()
+
+    def _tts_finished(self, seq: int | None = None) -> None:
+        # 旧播报的收尾（seq 对不上）不能把新播报的状态清掉
+        if seq is not None and seq != self._speak_seq:
+            return
         self.speaking = False
         self.stop_btn.configure(bg="#f3f4f6", fg="#374151")
         self._speak_done.set()
@@ -702,7 +770,9 @@ class DxaApp:
         if not self.last_answer:
             self._set_status("还没有可重播的回答", "#d97706")
             return
-        self.stop_speaking()
+        # 播报完成前重复点「重播」无效：不重启、不叠加
+        if self.speaking:
+            return
         self.speak(self.last_answer)
 
     # ------------------------------------------------------------------
@@ -772,7 +842,19 @@ class DxaApp:
         self.media.prev()
 
     def media_volume(self, value) -> None:
-        self.media.set_volume(int(float(value)))
+        # 滑块拖动时 command 每格都会触发；调音量要重新解码整段 PCM 再重播，
+        # 所以攒 180ms 再落地，避免拖一下卡半秒。
+        self._pending_volume = int(float(value))
+        if self._volume_job is not None:
+            try:
+                self.root.after_cancel(self._volume_job)
+            except Exception:  # noqa: BLE001
+                pass
+        self._volume_job = self.root.after(180, self._apply_media_volume)
+
+    def _apply_media_volume(self) -> None:
+        self._volume_job = None
+        self.media.set_volume(getattr(self, "_pending_volume", self.media.volume))
 
     # ------------------------------------------------------------------
     # 在线状态
@@ -975,17 +1057,34 @@ class DxaApp:
     # ------------------------------------------------------------------
     # 最小化与退出
     # ------------------------------------------------------------------
-    def minimize_to_taskbar(self) -> None:
-        """关闭窗口 = 收进任务栏，而不是退出。
-
-        原来靠 pystray + Pillow 做系统托盘，这两个包让 exe 多出 7MB；
-        换成任务栏最小化后行为一样好找（任务栏图标一直在），体积直接砍掉。
-        """
+    def _ensure_tray(self) -> None:
+        """首次最小化时创建右下角托盘图标（ctypes 实现，不依赖 pystray/Pillow）。"""
+        if getattr(self, "_tray", None) is not None:
+            return
         try:
-            self.root.iconify()
-        except Exception:  # noqa: BLE001
+            icon = tray.TrayIcon(
+                f"DXA 桌面语音助手 v{CLIENT_VERSION}",
+                on_show=lambda: self.post(self.show_window),
+                on_quit=lambda: self.post(self.quit_app),
+            )
+            icon.start()
+            self._tray = icon
+        except Exception:  # noqa: BLE001 - 托盘失败不影响主功能
+            self._tray = None
+
+    def minimize_to_taskbar(self) -> None:
+        """关闭窗口 = 收进右下角托盘，而不是退出。
+
+        以前只调 root.iconify() 进任务栏，用户要的是「点 X 后缩到右下角通知区」：
+        这里隐藏窗口并在通知区放一个托盘图标，左键点图标恢复，右键出
+        「显示主界面 / 退出 DXA」。
+        """
+        self._ensure_tray()
+        try:
             self.root.withdraw()
-        self._set_status("已最小化到任务栏，点任务栏图标即可回来")
+        except Exception:  # noqa: BLE001
+            self.root.iconify()
+        self._set_status("已收进右下角托盘，点托盘图标可恢复窗口")
 
     def show_window(self) -> None:
         self.root.deiconify()
@@ -1001,6 +1100,12 @@ class DxaApp:
             return
         self._quitting = True
         self._wake_running = False
+        if getattr(self, "_tray", None) is not None:
+            try:
+                self._tray.destroy()
+            except Exception:  # noqa: BLE001
+                pass
+            self._tray = None
         try:
             self.recorder.cancel()
         except Exception:  # noqa: BLE001

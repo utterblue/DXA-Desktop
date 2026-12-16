@@ -1,5 +1,6 @@
 # DXA Desktop 依赖（Tkinter 随 Python 官方安装包提供）
 sounddevice>=0.4.6   # 麦克风录音与 VAD
+miniaudio>=1.70      # 进程内解码 MP3 → WAV（绕开 DirectShow/LAV，否则任务栏会多出一排图标）
 keyboard>=0.13.5     # 全局快捷键（默认 Alt+V）
 edge-tts>=6.1        # 播报引擎之一；失败自动回落 Windows SAPI
 

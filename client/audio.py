@@ -1,12 +1,14 @@
-"""客户端音频能力：VAD 录音、WAV 处理、MCI 播放与轻量声纹特征。"""
+"""客户端音频能力：VAD 录音、WAV 处理、本地解码播放与轻量声纹特征。"""
 from __future__ import annotations
 
+import array
 import ctypes
 import io
 import math
 import os
 import queue
 import struct
+import sys
 import tempfile
 import threading
 import time
@@ -17,6 +19,12 @@ try:
     import sounddevice as sd  # type: ignore
 except Exception:  # noqa: BLE001
     sd = None
+
+try:
+    # MP3/FLAC 等解码：纯本地、不经过 DirectShow，见 decode_to_pcm 的说明
+    import miniaudio  # type: ignore
+except Exception:  # noqa: BLE001 - 源码环境没装时退回旧的 MCI 路径
+    miniaudio = None
 
 try:
     import winsound  # type: ignore
@@ -660,6 +668,72 @@ class EnergyGate:
         return accepted
 
 
+def apply_gain_pcm16(pcm: bytes, gain: float) -> bytes:
+    """按音量线性缩放 16bit PCM（原地换值）。TTS 片段几秒，纯 Python 循环足够快。"""
+    if gain >= 0.999 or not pcm:
+        return pcm
+    if len(pcm) % 2:
+        pcm = pcm[:-1]
+    samples = array.array("h")
+    samples.frombytes(pcm)
+    if sys.byteorder != "little":
+        samples.byteswap()
+    for index, value in enumerate(samples):
+        samples[index] = int(value * gain)
+    if sys.byteorder != "little":
+        samples.byteswap()
+    return samples.tobytes()
+
+
+def parse_wav_pcm16(data: bytes) -> Optional[tuple[bytes, int, int, int]]:
+    """拆 WAV 头，返回 (PCM, 采样率, 声道数, 位宽字节)；不是 WAV 返回 None。"""
+    if len(data) < 44 or data[:4] != b"RIFF":
+        return None
+    try:
+        with wave.open(io.BytesIO(data), "rb") as handle:
+            return (handle.readframes(handle.getnframes()), handle.getframerate(),
+                    handle.getnchannels(), handle.getsampwidth())
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def pcm16_wav(pcm: bytes, rate: int, channels: int = 1) -> bytes:
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as handle:
+        handle.setnchannels(channels)
+        handle.setsampwidth(2)
+        handle.setframerate(rate)
+        handle.writeframes(pcm)
+    return buffer.getvalue()
+
+
+def _decode_to_wav(data: bytes, media_type: str, volume: int) -> Optional[bytes]:
+    """把播放数据统一成 16bit WAV（已按音量增益处理），解不了返回 None。
+
+    MP3 用 miniaudio 在进程内解码，**不走 MCI 的 mpegvideo**：那条路是 DirectShow，
+    会拉起系统里装的 LAV Audio Decoder 等滤镜，每播一次就在系统状态栏留一个
+    LAV 图标。解码后统一交给 winmm 的 waveaudio 设备播，与第三方滤镜无关。
+    """
+    gain = max(0.0, min(100.0, float(volume))) / 100.0
+    parsed = parse_wav_pcm16(data)
+    if parsed is not None:
+        pcm, rate, channels, width = parsed
+        if width != 2:
+            return None  # 非 16bit（极少见）：原样播，不做软件增益
+        return pcm16_wav(apply_gain_pcm16(pcm, gain), rate, channels)
+    if data[:4] == b"RIFF" or miniaudio is None:
+        return None
+    decoded = miniaudio.decode(
+        data,
+        output_format=miniaudio.SampleFormat.SIGNED16,
+        nchannels=1,
+        sample_rate=44100,
+    )  # 输出统一 44.1kHz 单声道，任何声卡都放得了
+    pcm = decoded.samples.tobytes()
+    return pcm16_wav(apply_gain_pcm16(pcm, gain), int(decoded.sample_rate),
+                     int(decoded.nchannels))
+
+
 class AudioPlayer:
     _ALIAS = "dxa_audio"
 
@@ -685,39 +759,56 @@ class AudioPlayer:
             return error.value or f"mci error {code}"
         return ""
 
+    def _write_temp(self, data: bytes, suffix: str) -> str:
+        handle, path = tempfile.mkstemp(prefix="dxa-play-", suffix=suffix)
+        with os.fdopen(handle, "wb") as file:
+            file.write(data)
+        self._temp_files.append(path)
+        # 播放结束即回收；MCI 仍占用当前文件，超出上限的旧文件可直接删除。
+        while len(self._temp_files) > 3:
+            old = self._temp_files.pop(0)
+            try:
+                os.remove(old)
+            except OSError:  # noqa: BLE001
+                pass
+        return path
+
     def play(self, data: bytes, media_type: str = "audio/wav", volume: int = 70) -> bool:
         if not data:
             return False
-        suffix = ".mp3" if ("mpeg" in media_type or "mp3" in media_type) else ".wav"
+        try:
+            decoded = _decode_to_wav(data, media_type, volume)
+        except Exception:  # noqa: BLE001 - 解码失败不致命，退回原样播
+            decoded = None
+        if decoded is not None:
+            payload, suffix, legacy = decoded, ".wav", False
+        else:
+            # 兜底路径：非 16bit WAV 或源码环境没装 miniaudio（此时 MP3 仍走 mpegvideo）
+            payload = data
+            legacy = ("mpeg" in media_type or "mp3" in media_type) and data[:4] != b"RIFF"
+            suffix = ".mp3" if legacy else ".wav"
         if self._winmm:
             try:
-                handle, path = tempfile.mkstemp(prefix="dxa-play-", suffix=suffix)
-                with os.fdopen(handle, "wb") as file:
-                    file.write(data)
-                self._temp_files.append(path)
-                # 播放结束即回收；MCI 仍占用当前文件，超出上限的旧文件可直接删除。
-                while len(self._temp_files) > 3:
-                    old = self._temp_files.pop(0)
-                    try:
-                        os.remove(old)
-                    except OSError:  # noqa: BLE001
-                        pass
+                path = self._write_temp(payload, suffix)
                 with self._lock:
                     self.stop()
-                    kind = "waveaudio" if suffix == ".wav" else "mpegvideo"
-                    error = self._mci(f'open "{path}" type {kind} alias {self._ALIAS}')
+                    if legacy:
+                        # 只在“没解码能力”的老路径上才会走到这里
+                        error = self._mci(f'open "{path}" type mpegvideo alias {self._ALIAS}')
+                        if not error:
+                            self._mci(
+                                f"setaudio {self._ALIAS} volume to "
+                                f"{max(0, min(100, volume)) * 10}")
+                    else:
+                        error = self._mci(f'open "{path}" type waveaudio alias {self._ALIAS}')
                     if error:
-                        kind = "mpegvideo"
-                        error = self._mci(f'open "{path}" type {kind} alias {self._ALIAS}')
-                    if error:
-                        return self._fallback(data)
+                        return self._fallback(payload)
                     self._opened = True
-                    self._mci(f"setaudio {self._ALIAS} volume to {max(0, min(100, volume)) * 10}")
                     self._mci(f"play {self._ALIAS}")
                 return True
             except Exception:  # noqa: BLE001
-                return self._fallback(data)
-        return self._fallback(data)
+                return self._fallback(payload)
+        return self._fallback(payload)
 
     def _fallback(self, data: bytes) -> bool:
         if winsound is None:

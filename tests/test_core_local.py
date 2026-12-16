@@ -65,6 +65,48 @@ def test_reminder_query_does_not_create_new_one(tmp_path: Path) -> None:
     store.close()
 
 
+def test_finished_reminder_leaves_pending_and_stops_being_due(tmp_path: Path) -> None:
+    """到点提醒必须落成 done：以前 finish_reminder 没人调用，状态永远 pending。"""
+    _settings, store, engine = _fixture(tmp_path)
+    engine.ask("10分钟后提醒我喝水", history=[])
+    rows = store.list_reminders(status="pending")
+    assert len(rows) == 1
+    # 再用一条已到期的固定时间提醒验证 after-due 的结果（上面那条还在未来）
+    due_item = store.add_reminder("喝水", "2020-01-01T00:00:00", "reminder")
+    reminder_id = due_item["id"]
+
+    # 到点：due_reminders 会取出来
+    due = store.due_reminders()
+    assert [item["id"] for item in due] == [reminder_id]
+
+    store.finish_reminder(reminder_id)
+    statuses = {r["id"]: r["status"] for r in store.list_reminders()}
+    assert statuses[reminder_id] == "done"
+    # 已完成的不会再被轮询当作待触发（另一条十分钟后的还没到点）
+    assert store.due_reminders() == []
+
+    # 贪睡要把状态拉回 pending 并推后时间，否则“5 分钟后再提醒”就失效了
+    before = due_item["due_at"]
+    store.snooze(reminder_id, 5)
+    again = [r for r in store.list_reminders(status="pending") if r["id"] == reminder_id]
+    assert len(again) == 1
+    assert again[0]["due_at"] > before
+    store.close()
+
+
+def test_local_api_exposes_finish_reminder(tmp_path: Path) -> None:
+    """界面层走的是 api.finish_reminder；缺这个方法会 AttributeError 被吞掉。"""
+    import local_api
+
+    settings, store, _engine = _fixture(tmp_path)
+    api = local_api.LocalApi(settings=settings, store=store)
+    item = api.create_reminder("喝水", "2026-01-01T00:00:00", "reminder")
+    api.finish_reminder(item["id"])
+    assert [r["status"] for r in api.reminders()] == ["done"]
+    assert api.due_reminders() == []
+    store.close()
+
+
 def test_memo_lifecycle(tmp_path: Path) -> None:
     _settings, store, engine = _fixture(tmp_path)
     engine.ask("记一下：明天买牛奶", history=[])
@@ -182,6 +224,61 @@ def test_wav_to_array_decodes_downmixes_and_resamples() -> None:
     wide = wav_to_array(pcm_to_wav(np.tile(signal, 3).tobytes(), 48000, 1), 16000)
     assert abs(len(wide) - 32000) < 8, "48k 转 16k 应按比例重采样"
     assert wav_to_array(b"", 16000).size == 0
+
+
+def test_recognizer_uses_accuracy_oriented_decoding(monkeypatch) -> None:
+    """识别率回归：必须用 beam=5 + 领域热词 + 关闭跨段条件，并且过滤静音幻觉。"""
+    import pytest
+
+    pytest.importorskip("numpy")
+    from core import asr
+
+    captured: dict = {}
+
+    class Segment:
+        def __init__(self, text: str, no_speech_prob: float = 0.0):
+            self.text = text
+            self.no_speech_prob = no_speech_prob
+
+    class FakeModel:
+        def transcribe(self, samples, **kwargs):
+            captured["kwargs"] = kwargs
+            captured["samples"] = samples
+            return [Segment(" 倒计时", 0.1), Segment(" 下面的字幕由", 0.95)], None
+
+    rec = asr.Recognizer(model_size="base")
+    monkeypatch.setattr(rec, "_ensure_model", lambda: FakeModel())
+
+    pcm = b"\x00\x10" * 1600  # 0.1 秒的 16k PCM，内容不重要，只看参数
+    text = rec.transcribe(pcm, 16000)
+
+    assert text == "倒计时", "no_speech_prob 高的幻觉段必须被丢掉"
+    kwargs = captured["kwargs"]
+    assert kwargs["beam_size"] == 5, "贪心解码（beam=1）错字明显更多"
+    assert kwargs["hotwords"] == asr.ASR_HOTWORDS
+    assert kwargs["initial_prompt"] == asr.ASR_INITIAL_PROMPT
+    assert "简体" in kwargs["initial_prompt"]
+    assert kwargs["condition_on_previous_text"] is False
+    assert kwargs["without_timestamps"] is True
+    assert kwargs["vad_filter"] is False, "不能打开依赖 onnxruntime 的 VAD"
+
+
+def test_normalize_rms_boosts_quiet_speech_but_not_silence() -> None:
+    import pytest
+
+    np = pytest.importorskip("numpy")
+    from core.asr import _normalize_rms
+
+    quiet = (np.sin(np.linspace(0, 50, 8000)) * 0.02).astype(np.float32)
+    boosted = _normalize_rms(quiet)
+    assert float(np.sqrt(np.mean(boosted ** 2))) > float(np.sqrt(np.mean(quiet ** 2))) * 2
+    assert float(np.abs(boosted).max()) <= 1.0, "放大后不能削波"
+
+    loud = (np.sin(np.linspace(0, 50, 8000)) * 0.8).astype(np.float32)
+    assert _normalize_rms(loud) is loud, "音量正常时不做任何处理"
+
+    silence = np.zeros(4000, dtype=np.float32)
+    assert _normalize_rms(silence) is silence, "静音不能把底噪放大"
 
 
 def test_local_model_state_and_prepare_helpers(tmp_path) -> None:

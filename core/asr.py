@@ -101,6 +101,35 @@ def _has_module(name: str) -> bool:
     return importlib.util.find_spec(name) is not None
 
 
+# 识别提示词：要求简体中文 + 列出本应用的高频指令词（减少同音字误识）
+ASR_INITIAL_PROMPT = "以下是普通话内容，请用简体中文转写。"
+ASR_HOTWORDS = (
+    "小爱同学 提醒我 设个提醒 定闹钟 倒计时 备忘录 记一下 我的提醒 我的备忘 "
+    "现在几点 今天几号 星期几 播放音乐 下一首 音量 打开设置 免打扰"
+)
+
+
+def _normalize_rms(samples, target: float = 0.08, max_gain: float = 6.0):
+    """录音整体偏小时拉回正常音量。
+
+    笔记本内置麦/远场经常录出 RMS 只有 0.01~0.03 的闷声，whisper 的 log-mel
+    对这种低电平很敏感，会明显吞字；这里只在偏小时线性放大，并保证峰值不削波。
+    静音不处理（防止把底噪放大成“听到人声”）。
+    """
+    import numpy as np
+
+    peak = float(np.max(np.abs(samples))) if samples.size else 0.0
+    if peak <= 1e-4:
+        return samples
+    rms = float(np.sqrt(np.mean(np.square(samples))))
+    if rms <= 1e-4 or rms >= target:
+        return samples
+    gain = min(max_gain, target / rms, 0.98 / peak)
+    if gain <= 1.15:
+        return samples
+    return (samples * gain).astype(np.float32)
+
+
 def _use_mirror_if_needed() -> None:
     """首次识别要下载模型，huggingface.co 在国内基本连不上，默认走镜像。
 
@@ -211,15 +240,19 @@ class Recognizer:
         samples = wav_to_array(audio, sample_rate)
         if samples.size == 0:
             return ""
+        samples = _normalize_rms(samples)
         try:
-            # vad_filter 关掉：Silero VAD 要 onnxruntime（44MB），而包里已经剔掉它。
-            # 录音侧本来就有能量门控，且下面按 no_speech_prob 丢掉静音段的幻觉，
-            # 效果等价而不用背上一个只为 VAD 存在的大依赖。
+            # 识别准确率的几个开关：
+            # - beam_size=5：原来贪心解码(1)快一点但错字明显更多，5 是 whisper 默认宽度；
+            # - hotwords + initial_prompt：把本应用高频指令词喂进提示，压同音误识，
+            #   同时要求输出简体中文（whisper 中文默认可能吐繁体）；
+            # - condition_on_previous_text=False：每段都是独立短指令，别让上一段
+            #   的幻觉/错词往下传染；
+            # - without_timestamps=True：不需要时间戳，解码更稳更快。
             segments, _info = model.transcribe(
-                samples, language=self.language, beam_size=1, vad_filter=False,
-                # whisper 的中文默认可能吐繁体；用提示词把它按普通话简体转写，
-                # 比再引一个繁简转换库更轻，也不影响断句
-                initial_prompt="以下是普通话内容，请用简体中文转写。")
+                samples, language=self.language, beam_size=5, vad_filter=False,
+                condition_on_previous_text=False, without_timestamps=True,
+                initial_prompt=ASR_INITIAL_PROMPT, hotwords=ASR_HOTWORDS)
             parts = []
             for segment in segments:
                 if getattr(segment, "no_speech_prob", 0.0) > 0.6:

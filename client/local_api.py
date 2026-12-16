@@ -194,6 +194,11 @@ class LocalApi:
     def snooze(self, reminder_id: str, minutes: int = 5) -> dict:
         return self.store.snooze(reminder_id, minutes)
 
+    def finish_reminder(self, reminder_id: str) -> dict:
+        """到点提醒完成后置 done：以前 DB 里有这个方法但全项目没人调用，状态永远 pending。"""
+        self.store.finish_reminder(reminder_id)
+        return {"ok": True}
+
     def memos(self, done: bool = False) -> list:
         return self.store.list_memos(done=done)
 

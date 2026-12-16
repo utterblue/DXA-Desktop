@@ -108,6 +108,21 @@ def run() -> int:
     log.probe("SQLite 数据层", _probe_db)
     tts_ok = log.probe("语音合成（SAPI）", _probe_tts)
 
+    def player_probe() -> str:
+        """确认 MP3 是本地解码的：缺 miniaudio 会退回 DirectShow，任务栏可能弹 LAV 图标。"""
+        import audio
+        frame = bytes.fromhex("fffb9000") + b"\x00" * 413  # 一帧静音 MPEG1 Layer3
+        wav = audio._decode_to_wav(frame, "audio/mpeg", 70)
+        if not wav or wav[:4] != b"RIFF":
+            raise RuntimeError(
+                "包内没有 miniaudio：MP3 会退回 DirectShow 播放，系统托盘可能出现 LAV 图标")
+        parsed = audio.parse_wav_pcm16(wav)
+        if not parsed or not parsed[0]:
+            raise RuntimeError("MP3 解码结果为空")
+        return f"miniaudio 解码 MP3 → WAV 正常（{len(parsed[0]) // 2} 个采样）"
+
+    log.probe("音频播放解码", player_probe, optional=True)
+
     def local_asr_probe() -> str:
         from core.asr import Recognizer
         from core.settings import models_dir

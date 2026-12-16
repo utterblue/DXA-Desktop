@@ -17,6 +17,7 @@ tokenizers==0.23.3
 huggingface_hub==2.7.0
 av==19.1.0
 numpy>=1.26
+miniaudio>=1.70        # 轻量版/全量版都带：解码 MP3→WAV，避免拉起 LAV 解码器
 setuptools<81          # ctranslate2 4.6 仍 import pkg_resources
 
 pyinstaller>=6.15

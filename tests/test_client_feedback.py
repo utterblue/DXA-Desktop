@@ -126,7 +126,8 @@ def test_ask_worker_reports_error_instead_of_silence() -> None:
     from api import ApiError
 
     app = _FakeApp(_FakeApi(error=ApiError("模型服务不可用", 500)), eager=False)
-    dxa_client.DxaApp._ask_worker(app, "现在几点")
+    app._turn = 1  # 回合令牌：_ask_worker 只对当前回合负责
+    dxa_client.DxaApp._ask_worker(app, "现在几点", 1)
 
     assert len(app.events) == 1, "必须投递一个错误回调"
     app.events[0]()  # 旧实现这里直接抛 NameError
